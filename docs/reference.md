@@ -39,4 +39,4 @@ The [Marrow test procedure](verification.md) uses its own worlds, inputs and ass
 
 ## Licensing
 
-The reference mod declaration identifies GNU LGPLv3. See the [matching license snapshot](https://github.com/Tschipp/CarryOn/blob/0d9e6cf32e9fef32e4b5af1eb317da432dd60c7b/LICENSE). This port uses `LGPL-3.0-only`. Its [notice](../NOTICE) records the authors, changes and date. The [Lesser GPL](../LICENSE) and [incorporated GPL](../LICENSE-GPLv3) accompany the editable code in the distribution. No original game resources are extracted into the package.
+The reference mod declaration identifies GNU LGPLv3 (see the [matching license snapshot](https://github.com/Tschipp/CarryOn/blob/0d9e6cf32e9fef32e4b5af1eb317da432dd60c7b/LICENSE)). Because this clean-room Marrow port bundles zero upstream code, textures, audio, or logos, it is licensed under the [`MIT`](../LICENSE) license. Its [notice](../NOTICE) records the independent implementation details and upstream attribution, and both `LICENSE` and `NOTICE` accompany the editable code in the repository root, `mod/`, and the distributable `.marrow` archive. No original game resources are extracted into the package.
