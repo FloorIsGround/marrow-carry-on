@@ -89,4 +89,4 @@ See [verification and replay](docs/verification.md) for commands, live checks an
 
 Tschipp, Purplicious_Cow and cy4n created [Carry On](https://www.curseforge.com/minecraft/mc-mods/carry-on). FloorIsGround independently implemented this community port. [Reference behavior](docs/reference.md) describes what carries over and what differs.
 
-Licensed under **LGPL-3.0-only**. See [LICENSE](LICENSE), [GPL version 3](LICENSE-GPLv3) and [NOTICE](NOTICE). The game supplies the models and sounds. This project is unaffiliated with the original developers, Mojang and Microsoft.
+Licensed under **MIT**. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The game supplies the models and sounds. This project is unaffiliated with the original developers, Mojang and Microsoft.

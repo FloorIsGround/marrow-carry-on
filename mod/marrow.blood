@@ -1,9 +1,9 @@
 Mod {
     id: "carryon"
     name: "Carry On (Unofficial)"
-    version: "0.1.0"
+    version: "0.1.1"
     description: "Carry nearby containers and farm animals with empty hands. Independent community port of Carry On 2.1.2.7."
-    license: "LGPL-3.0-only"
+    license: "MIT"
     authors: ["FloorIsGround"]
     contributors: [
         Credit { name: "Tschipp", role: "Original Carry On author", homepage: "https://www.curseforge.com/minecraft/mc-mods/carry-on" },
