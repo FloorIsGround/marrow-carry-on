@@ -103,7 +103,11 @@ python3 tests/fleet.py play --handler-test approved --hosts "$FLEET_HOST" --mod 
 
 Only the rebind and lens test companions request input writes. Use their prebuilt test binaries because the regular registry sandbox disallows this capability. The playable mod reads its binding and blocks conflicting controls. It does not change saved settings.
 
-## Reproducing the gallery
+## Release gallery
+
+The nine release images use the farm and camera positions below. The release run used only the unpacked Carry On layers, with two non-operator players. The observer hid the HUD with F1. The carrier used F1 for the two views of the lane and kept the HUD visible in the other views. To keep the assertions out of chat, each conditional `say` in the farm scenario was replaced by `scoreboard players set <marker> carry_mass 1` and the server log was checked for the corresponding score. All 758 steps passed.
+
+### Recreate the original camera test
 
 ```sh
 python3 tests/fuse_fixture.py build/check camera build/with-camera

@@ -1,0 +1,76 @@
+{
+  "repository": "FloorIsGround/marrow-carry-on",
+  "module": "mod",
+  "name": "Carry On",
+  "id": "carryon",
+  "version": "0.1.0",
+  "side": "both",
+  "install": "Install on both client and server",
+  "sdk": "^0.3.26",
+  "caps": [
+    "Render",
+    "WorldRead",
+    "WorldWrite",
+    "Input",
+    "Hud",
+    "Net"
+  ],
+  "license": "LGPL-3.0-only",
+  "definitions": {
+    "keybind": 1
+  },
+  "upstream": "https://www.curseforge.com/minecraft/mc-mods/carry-on/files/4882500",
+  "proof": "https://github.com/Tschipp/CarryOn/blob/0d9e6cf32e9fef32e4b5af1eb317da432dd60c7b/LICENSE",
+  "upstream_license": "LGPL-3.0-only",
+  "source_commit": "baad38bee5378c98e651fe7be5a28f828ad65291",
+  "shots": [
+    {
+      "id": "carry-chest",
+      "title": "A second player sees the chest held in both arms."
+    },
+    {
+      "id": "carry-pig",
+      "title": "Carrying a pig past the sheep pen."
+    },
+    {
+      "id": "first-chest",
+      "title": "The chest sits low in first person so you can see the path ahead."
+    },
+    {
+      "id": "first-pig",
+      "title": "Looking over the pig’s ears toward the barn."
+    },
+    {
+      "id": "walking",
+      "title": "Walking with a barrel in both hands."
+    },
+    {
+      "id": "crouching",
+      "title": "The chest moves down with you when you sneak."
+    },
+    {
+      "id": "chicken",
+      "title": "A chicken fits between your arms in third person."
+    },
+    {
+      "id": "before",
+      "title": "Before the move, the chest stands beside the lane on the right."
+    },
+    {
+      "id": "after",
+      "title": "After the move, the same named chest sits by the wheat on the left.",
+      "before": "before"
+    }
+  ],
+  "client_checks": 758,
+  "reference": "Carry On 2.1.2.7 for Forge 1.20.1",
+  "authors": "Tschipp, Purplicious_Cow and cy4n",
+  "summary": "Move a full chest across the room, take a pig back to its pen or perch a chicken on a pig.",
+  "use": "Empty both hands, hold Left Shift and right-click a supported container or animal. Use an open spot on a solid floor to set it down. Use the original spot to cancel.",
+  "limit": "This port supports 26 container types and seven animal species. Containers must stay in one chunk and fit within 32 KiB. Their original positions remain solid during a move. Open, connected, locked and active containers stay put. Other handlers can block pickup by default. Read the server safety guide before using this in a pack.",
+  "credit": "The original Carry On was created by Tschipp, Purplicious_Cow and cy4n. This independent port renders the game's models. The package includes the copyright notice and both GNU license texts.",
+  "check": "One player carried a chest, a pig, a chicken and a barrel while a second watched. The server confirmed the named chest and its contents, both tagged animals at their destinations and the barrel back at its starting point. All 758 steps passed.",
+  "manifest_keybinds": [
+    "carryon:carry"
+  ]
+}

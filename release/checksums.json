@@ -1,0 +1,31 @@
+{
+  "layers": [
+    {
+      "kind": "code",
+      "file": "carryon-0.1.0.marrow",
+      "blake3": "d1a871c84f2dacea5e55b36fe671fbaa234b0744e296a0dd7f1bb0f127dd23e4",
+      "size": 42057,
+      "entries": 16,
+      "sha256": "3a30b73bc6c9f5aae8904be493f8baa81ff1973a907a8562a1bef90ebb2174ba"
+    },
+    {
+      "kind": "assets",
+      "file": "carryon-assets-7abc7329.zip",
+      "blake3": "7abc7329f8a711f9b21e02a21e691122ee326fc56f898c42601c3e0ac80066ea",
+      "size": 309,
+      "entries": 1,
+      "sha256": "fa7f2701ab8b4dcae32505cdb842ebbc3018ed8ce69946f141b2857b8e2572e0"
+    }
+  ],
+  "gameplay_sha256": {
+    "carry-chest": "05af14899d1fca0cbf8706b052c8cabf9c11ca1cef715486ca5ccf515bf22074",
+    "carry-pig": "9c722076594eee3a0d642341a64ba325bbe5562b043e2e9062da3d8de52a30b9",
+    "first-chest": "3b30d52203c1f0700d0365400d3cfe6db22b5297990745639a81235abbe87452",
+    "first-pig": "19d5c9f1f32ff6a920e14459c68d57d52c2bc969a160483bc4092ce30f087e07",
+    "walking": "91fcd873591d99ed3ae424ab2009c7ee471a149d6c0218a9551a01dc5e99ce4e",
+    "crouching": "b7e6f6589ecfdb5c4083e901828e4e925a23592532179ecd83e800d23362a813",
+    "chicken": "1698f6b338b28fe0fcfece788044f6fb62242a25fb99725194a61044baaa8bee",
+    "before": "18d242f088602439ac5cf7ada2d1ac3f14e31239fa3c0800994380a579025466",
+    "after": "b662c4852947c0ec16025bae8355dd01b6b05c966ba9e57e44e49868966357de"
+  }
+}

@@ -5,24 +5,42 @@ Move a full chest across the room or take a pig back to its pen. This is an unof
 <!-- release-gallery -->
 ![A second player sees the chest held in both arms.](docs/media/carry-chest.png)
 
+[Download 0.1.0](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.0) · Install on both client and server · [Release checks](release/README.md)
+
 <details>
 <summary>More gameplay screenshots</summary>
 
 ![Carrying a pig past the sheep pen.](docs/media/carry-pig.png)
 
+Carrying a pig past the sheep pen.
+
 ![The chest sits low in first person so you can see the path ahead.](docs/media/first-chest.png)
+
+The chest sits low in first person so you can see the path ahead.
 
 ![Looking over the pig’s ears toward the barn.](docs/media/first-pig.png)
 
+Looking over the pig’s ears toward the barn.
+
 ![Walking with a barrel in both hands.](docs/media/walking.png)
+
+Walking with a barrel in both hands.
 
 ![The chest moves down with you when you sneak.](docs/media/crouching.png)
 
+The chest moves down with you when you sneak.
+
 ![A chicken fits between your arms in third person.](docs/media/chicken.png)
 
-| Before the move | After the move |
-| --- | --- |
-| ![The chest stands beside the lane on the right.](docs/media/before.png) | ![The same named chest sits by the wheat on the left.](docs/media/after.png) |
+A chicken fits between your arms in third person.
+
+![Before the move, the chest stands beside the lane on the right.](docs/media/before.png)
+
+Before the move, the chest stands beside the lane on the right.
+
+![After the move, the same named chest sits by the wheat on the left.](docs/media/after.png)
+
+After the move, the same named chest sits by the wheat on the left.
 
 </details>
 
