@@ -5,7 +5,7 @@ Move a full chest across the room or take a pig back to its pen. This is an unof
 <!-- release-gallery -->
 ![A second player sees the chest held in both arms.](docs/media/carry-chest.png)
 
-[Download 0.1.0](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.0) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.1](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.1) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>

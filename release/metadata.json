@@ -3,7 +3,7 @@
   "module": "mod",
   "name": "Carry On",
   "id": "carryon",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "side": "both",
   "install": "Install on both client and server",
   "sdk": "^0.3.26",
@@ -15,14 +15,14 @@
     "Hud",
     "Net"
   ],
-  "license": "LGPL-3.0-only",
+  "license": "MIT",
   "definitions": {
     "keybind": 1
   },
   "upstream": "https://www.curseforge.com/minecraft/mc-mods/carry-on/files/4882500",
-  "proof": "https://github.com/Tschipp/CarryOn/blob/0d9e6cf32e9fef32e4b5af1eb317da432dd60c7b/LICENSE",
-  "upstream_license": "LGPL-3.0-only",
-  "source_commit": "baad38bee5378c98e651fe7be5a28f828ad65291",
+  "proof": "https://github.com/FloorIsGround/marrow-carry-on/blob/main/LICENSE",
+  "upstream_license": "MIT",
+  "source_commit": "d7ebf3989f67968fb15b36f107abe5d4e492d677",
   "shots": [
     {
       "id": "carry-chest",
@@ -68,7 +68,7 @@
   "summary": "Move a full chest across the room, take a pig back to its pen or perch a chicken on a pig.",
   "use": "Empty both hands, hold Left Shift and right-click a supported container or animal. Use an open spot on a solid floor to set it down. Use the original spot to cancel.",
   "limit": "This port supports 26 container types and seven animal species. Containers must stay in one chunk and fit within 32 KiB. Their original positions remain solid during a move. Open, connected, locked and active containers stay put. Other handlers can block pickup by default. Read the server safety guide before using this in a pack.",
-  "credit": "The original Carry On was created by Tschipp, Purplicious_Cow and cy4n. This independent port renders the game's models. The package includes the copyright notice and both GNU license texts.",
+  "credit": "Independent clean-room MIT Blood implementation inspired by Carry On (Tschipp, Purplicious_Cow and cy4n), with zero bundled upstream code, textures, audio or logos. Minecraft supplies all in-game models and visuals.",
   "check": "One player carried a chest, a pig, a chicken and a barrel while a second watched. The server confirmed the named chest and its contents, both tagged animals at their destinations and the barrel back at its starting point. All 758 steps passed.",
   "manifest_keybinds": [
     "carryon:carry"

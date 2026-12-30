@@ -2,11 +2,11 @@
   "layers": [
     {
       "kind": "code",
-      "file": "carryon-0.1.0.marrow",
-      "blake3": "d1a871c84f2dacea5e55b36fe671fbaa234b0744e296a0dd7f1bb0f127dd23e4",
-      "size": 42057,
-      "entries": 16,
-      "sha256": "3a30b73bc6c9f5aae8904be493f8baa81ff1973a907a8562a1bef90ebb2174ba"
+      "file": "carryon-0.1.1.marrow",
+      "blake3": "9b238e890dc72636c4d12bf9894af976724e3de6c90a92cb6111b7261c57945e",
+      "size": 27614,
+      "entries": 15,
+      "sha256": "c1505cffd7554187b75e510e55edcb6e232db8ab00e27ad31e0cec37ad51135a"
     },
     {
       "kind": "assets",
