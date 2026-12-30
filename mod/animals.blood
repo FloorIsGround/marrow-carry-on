@@ -1,0 +1,208 @@
+namespace carryon
+
+// No entity is ever discarded, copied, mounted on the player or reconstructed
+// from NBT. A reservation refers to one loaded entity by both handle and UUID.
+pub fn movement_attribute() -> u64 { prim.id_hash_full("minecraft:movement_speed") }
+
+pub fn safe_animal(d: marrow.EntityDetails, m: marrow.EntityInfo) -> bool {
+    let bad = marrow.ED_FLAG_IS_PASSENGER | marrow.ED_FLAG_HAS_OWNER | marrow.ED_FLAG_TAMED
+        | marrow.ED_FLAG_IS_PLAYER | marrow.ED_FLAG_LEASHED | marrow.ED_FLAG_NO_GRAVITY
+    let required = marrow.ED_FLAG_LIVING | marrow.ED_FLAG_MOB | marrow.ED_FLAG_IS_ANIMAL
+    let unsafe_state = marrow.ENTITY_FLAG_ON_FIRE | marrow.ENTITY_FLAG_INVISIBLE | marrow.ENTITY_FLAG_DEAD
+        | marrow.ENTITY_FLAG_HOSTILE | marrow.ENTITY_FLAG_IN_WATER | marrow.ENTITY_FLAG_IN_LAVA
+    (d.flags & (bad | required)) == required && d.health > 0.0 && (m.flags & unsafe_state) == 0
+        && m.bb_max.x > m.bb_min.x && m.bb_max.x - m.bb_min.x <= 1.0
+        && m.bb_max.z > m.bb_min.z && m.bb_max.z - m.bb_min.z <= 1.0
+        && m.bb_max.y > m.bb_min.y && m.bb_max.y - m.bb_min.y <= 2.0
+}
+
+pub fn animal_cell(dim: i32, pos: marrow.Vec3d) -> Option<Cell> {
+    if !(pos.y >= -2048.0 && pos.y < 2048.0 && pos.x >= -29999984.0 && pos.x < 29999984.0
+        && pos.z >= -29999984.0 && pos.z < 29999984.0) { return .None }
+    .Some(cell(dim, std.f64.floor(pos.x).to_i32(), std.f64.floor(pos.y).to_i32(), std.f64.floor(pos.z).to_i32()))
+}
+
+pub fn on_target(o: marrow.Vec3d, dir: marrow.Vec3d, m: marrow.EntityInfo) -> Option<f64> {
+    let bbox = world_mirror.SubBox {
+        min_x: m.bb_min.x, min_y: m.bb_min.y, min_z: m.bb_min.z,
+        max_x: m.bb_max.x, max_y: m.bb_max.y, max_z: m.bb_max.z,
+    }
+    let .Some(hit) = world_mirror.intersect_ray_aabb(o.x, o.y, o.z, dir.x, dir.y, dir.z, 2.5, bbox)
+        else { return .None }
+    .Some(hit.t)
+}
+
+pub fn aimed_animal(pid: u32, s: marrow.PlayerMovementSample, m: marrow.EntityInfo) -> bool needs { marrow.WorldRead } {
+    let .Some(o) = eye(pid, s) else { return false }
+    let dir = look(s.yaw, s.pitch)
+    let .Some(dist) = on_target(o, dir, m) else { return false }
+    if marrow.WorldRead.raycast_shapes(s.dim, o, dir, 2.5, marrow.RAYCAST_OUTLINE) is .Some(hit) {
+        if !(dist < hit.dist.to_f64()) { return false }
+    }
+    true
+}
+
+pub fn dye(i: u8) -> str {
+    match i {
+        0 => "white", 1 => "orange", 2 => "magenta", 3 => "light_blue",
+        4 => "yellow", 5 => "lime", 6 => "pink", 7 => "gray",
+        8 => "light_gray", 9 => "cyan", 10 => "purple", 11 => "blue",
+        12 => "brown", 13 => "green", 14 => "red", 15 => "black",
+        _ => "",
+    }
+}
+
+// This second, direct read also catches a passenger added since the last
+// mirror update. Only the small allowlisted visual index leaves this function.
+pub fn animal_variant(kind: u8, snbt: str) -> Option<u8> {
+    read_animal(kind, snbt, .None)
+}
+
+priv fn join_uuid(a: i32, b: i32) -> u64 {
+    (a.to_u32().to_u64() << 32u32) | b.to_u32().to_u64()
+}
+
+pub fn read_animal(kind: u8, snbt: str, expected: Option<(u64, u64)>) -> Option<u8> {
+    if !animal(kind) || snbt.is_empty() || snbt.len() > 16384 { return .None }
+    let doc = try { nbt.parse_snbt_limited(snbt, 24, 2048)? } catch {
+        nbt.NbtError.Truncated | nbt.NbtError.UnknownTag | nbt.NbtError.MaxDepth | nbt.NbtError.MaxNodes
+        | nbt.NbtError.BadCompression | nbt.NbtError.BadChecksum | nbt.NbtError.BadUtf8
+        | nbt.NbtError.BadSnbt | nbt.NbtError.BadRegion | nbt.NbtError.InvalidRoot => return .None,
+    }
+    let root = doc.root
+    if doc.tag_of(root) != nbt.TAG_COMPOUND { return .None }
+    if expected is .Some(uuid) {
+        let .Some(node) = doc.get_field(root, "UUID") else { return .None }
+        let .Some(words) = doc.as_ints(node) else { return .None }
+        if words.len() != 4 || (join_uuid(words[0], words[1]), join_uuid(words[2], words[3])) != uuid { return .None }
+        let .Some(id) = doc.get_field(root, "id") else { return .None }
+        let .Some(name) = doc.as_str_bytes(id) else { return .None }
+        if !std.bytes.eq(name, target_name(kind)) { return .None }
+    }
+    for key in ["Passengers", "passengers", "Leash", "leash", "Owner", "owner", "vehicle"] {
+        if doc.get_field(root, key) is .Some(_) { return .None }
+    }
+    if kind == PIG {
+        if tagged(doc, "Saddle", 1) || doc.get_field(root, "saddle") is .Some(_) { return .None }
+        if doc.get_field(root, "equipment") is .Some(gear) && doc.get_field(gear, "saddle") is .Some(_) { return .None }
+    }
+    if kind == SHEEP {
+        let wool = if tagged(doc, "Sheared", 1) { 16u8 } else { 0u8 }
+        for field in ["Color", "color"] {
+            if doc.get_field(root, field) is .Some(node) {
+                if doc.as_i64(node) is .Some(i) && i >= 0 && i < 16 { return .Some(wool | i.to_u8()) }
+                if doc.as_str_bytes(node) is .Some(name) {
+                    for i in 0u8..16u8 {
+                        if std.bytes.eq(name, dye(i)) { return .Some(wool | i) }
+                    }
+                }
+                return .None
+            }
+        }
+        return .Some(wool)
+    }
+    if kind == RABBIT && doc.get_field(root, "RabbitType") is .Some(node) {
+        let .Some(t) = doc.as_i64(node) else { return .None }
+        if t < 0 || t > 5 { return .None }
+        return .Some(t.to_u8())
+    }
+    if kind == GOAT {
+        let left = if tagged(doc, "HasLeftHorn", 0) { 1u8 } else { 0u8 }
+        let right = if tagged(doc, "HasRightHorn", 0) { 2u8 } else { 0u8 }
+        return .Some(left | right)
+    }
+    if kind == MOOSHROOM && doc.get_field(root, "Type") is .Some(node) {
+        let .Some(value) = doc.as_str_bytes(node) else { return .None }
+        if std.bytes.eq(value, "brown") { return .Some(1) }
+        if !std.bytes.eq(value, "red") { return .None }
+    }
+    if (kind == PIG || kind == COW || kind == CHICKEN) && doc.get_field(root, "variant") is .Some(node) {
+        let .Some(v) = doc.as_str_bytes(node) else { return .None }
+        if std.bytes.eq(v, "minecraft:warm") { return .Some(1) }
+        if std.bytes.eq(v, "minecraft:cold") { return .Some(2) }
+        if !std.bytes.eq(v, "minecraft:temperate") { return .None }
+    }
+    .Some(0)
+}
+
+priv fn tagged(doc: nbt.NbtDoc, key: str, value: i64) -> bool {
+    let .Some(node) = doc.get_field(doc.root, key) else { return false }
+    doc.as_i64(node) == .Some(value)
+}
+
+pub fn inspect_animal(target: ai.EntityId, kind: u8, uuid: (u64, u64)) -> Option<u8> needs { marrow.WorldRead } {
+    let seat = [ai.ENTITY_NULL; 1]
+    if marrow.WorldRead.entity_passengers(target, mut seat) != 0 { return .None }
+    let bytes = Vec.filled<u8>(16384, 0)
+    let n = marrow.WorldRead.entity_save_nbt(target, 0, mut bytes.view_of_mut())
+    if n <= 0 || n.to_u64() > bytes.len() { return .None }
+    let src = try { std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()])? } catch { std.Malformed { .. } => return .None }
+    read_animal(kind, src, .Some(uuid))
+}
+
+pub fn valid_animal(h: Hold) -> bool needs { marrow.WorldRead } {
+    let c = h.load
+    let id = ai.EntityId { bits: c.mob }
+    if !animal(c.kind) || marrow.WorldRead.entity_uuid(id) != .Some(h.identity) { return false }
+    let .Some(mob) = marrow.WorldRead.entity_get(id) else { return false }
+    let .Some(d) = marrow.WorldRead.entity_details(id) else { return false }
+    let seat = [ai.ENTITY_NULL; 1]
+    mob.dim == c.source.dim && mob.type_hash == prim.id_hash_full(target_name(c.kind))
+        && safe_animal(d, mob) && marrow.WorldRead.entity_passengers(id, mut seat) == 0
+        && animal_cell(mob.dim, mob.pos) == .Some(c.source) && live(c.player, c.source) is .Some(_)
+}
+
+pub fn place_animal(h: Hold, dst: Cell, yaw: f32) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let c = h.load
+    let pid = c.player
+    let id = ai.EntityId { bits: c.mob }
+    if !dst.valid() || c.source.dim != dst.dim || !uncontested(true) || !allowed_type(c.kind)
+        || !valid_animal(h) || inspect_animal(id, c.kind, h.identity) != .Some(c.variant) { return false }
+    let .Some(ground) = dst.offset(prim.FACE_DOWN) else { return false }
+    let .Some(head) = dst.offset(prim.FACE_UP) else { return false }
+    if !solid_support(pid, ground) || mirrored(pid, dst) != .Some(0)
+        || mirrored(pid, head) != .Some(0) || !free_volume(dst, 1.999, c.mob) { return false }
+    let landing = vec(dst.x.to_f64() + 0.5, dst.y.to_f64(), dst.z.to_f64() + 0.5)
+    marrow.WorldWrite.entity_teleport(id, dst.dim, landing, yaw, 0.0, 0) == id
+}
+
+// The observed small-on-large pairing that can be checked independently.
+// No players, passenger chains, owned animals, forced mounts or cross-chunk
+// redirects. A rejected request leaves the original rider where it was.
+pub fn seat_chicken(h: Hold, target: ai.EntityId, s: marrow.PlayerMovementSample) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite, marrow.Core, marrow.Data } {
+    let c = h.load
+    let pid = c.player
+    if c.kind != CHICKEN || target.bits == 0 || h.mount != 0 || !uncontested(true)
+        || !allowed_type(PIG) || !allowed_type(CHICKEN) || !valid_animal(h) { return false }
+    let .Some(m) = marrow.WorldRead.entity_get(target) else { return false }
+    let .Some(d) = marrow.WorldRead.entity_details(target) else { return false }
+    if !safe_animal(d, m) || (d.flags & marrow.ED_FLAG_BABY) != 0 || m.type_hash != prim.id_hash_full(target_name(PIG))
+        || m.dim != s.dim || !within(s.pos.x - m.pos.x, s.pos.y - m.pos.y, s.pos.z - m.pos.z, 2.5)
+        || !aimed_animal(pid, s, m) { return false }
+    let .Some(p) = animal_cell(m.dim, m.pos) else { return false }
+    // Test the footprint around the actual feet, including any adjoining
+    // cells the vehicle straddles. A pig need not stand on a block centre.
+    if !same_chunk(p, c.source) || p == c.source || m.pos.y - p.y.to_f64() > 0.01 { return false }
+    let x0 = std.f64.floor(m.pos.x - 0.499).to_i32()
+    let z0 = std.f64.floor(m.pos.z - 0.499).to_i32()
+    let x1 = std.f64.floor(m.pos.x + 0.499).to_i32()
+    let z1 = std.f64.floor(m.pos.z + 0.499).to_i32()
+    for x in x0..(x1 + 1) {
+        for z in z0..(z1 + 1) {
+            let q = cell(p.dim, x, p.y, z)
+            let .Some(ground) = q.offset(prim.FACE_DOWN) else { return false }
+            if !same_chunk(q, p) || !solid_support(pid, ground) || !free_volume(q, 2.999, target.bits) { return false }
+            for dy in 0i32..3i32 {
+                if mirrored(pid, cell(p.dim, x, p.y + dy, z)) != .Some(0) { return false }
+            }
+        }
+    }
+    let .Some(owner) = marrow.WorldRead.entity_uuid(target) else { return false }
+    let rider = ai.EntityId { bits: c.mob }
+    if inspect_animal(target, PIG, owner) is .None || inspect_animal(rider, CHICKEN, h.identity) != .Some(c.variant) {
+        return false
+    }
+    marrow.WorldWrite.entity_mount(rider, target, 0)
+}

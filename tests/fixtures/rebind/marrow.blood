@@ -1,0 +1,15 @@
+Mod {
+    id: "carrytest-rebind"
+    name: "Test only - rebind"
+    version: "0.1.0"
+    description: "Isolated Carry On verification fixture. Exclude from distribution."
+    license: "LGPL-3.0-only"
+    authors: ["FloorIsGround"]
+    sdk: "^0.3.26"
+    mc: ["26.4.1"]
+    side: .Client
+    namespaces: ["carrytest_rebind"]
+    caps: [.Input, .InputWrite]
+    hooks: [.ClientTick]
+    deps: []
+}

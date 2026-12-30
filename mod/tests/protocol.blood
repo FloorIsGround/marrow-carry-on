@@ -1,0 +1,31 @@
+namespace carryon
+
+test "length bounded packet, no arbitrary render IDs or stale release fields" {
+    let buf = [0u8; 41]
+    let c = sample_cargo()
+    assert !encode(c, mut buf)
+    assert encode(c, mut buf[0..40])
+    for n in 0u64..40u64 { assert decode(buf[0..n]) is .None }
+    assert decode(buf) is .None
+    assert decode(buf[0..40]) == .Some(c)
+    buf[1] = 0
+    assert decode(buf[0..40]) is .None
+    c = empty_cargo()
+    c.player = 7
+    assert encode(c, mut buf[0..40])
+    assert decode(buf[0..40]) == .Some(c)
+    c.kind = PIG
+    c.mob = marrow.player_entity(7).bits
+    assert encode(c, mut buf[0..40])
+    assert decode(buf[0..40]) is .None
+    c.mob = marrow.player_entity(8).bits
+    assert encode(c, mut buf[0..40])
+    assert decode(buf[0..40]) == .Some(c)
+    for i in 0u64..40u64 {
+        for v in 0u32..256u32 {
+            let tmp = buf
+            tmp[i] = v.to_u8()
+            if decode(tmp[0..40]) is .Some(out) { assert out.valid() }
+        }
+    }
+}

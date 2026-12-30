@@ -1,0 +1,71 @@
+namespace carryon
+
+// Server to client only. Coordinates are needed to mask the reserved source.
+// Never send block-entity NBT, inventories, entity UUIDs or player identities.
+pub const WIRE_BYTES: u64 = 40
+pub const PROTOCOL: u8 = 1
+
+pub fn channel() -> u64 { prim.id_hash_full("carryon:pose") }
+
+pub fn encode(c: Cargo, mut buf: [u8]) -> bool {
+    if buf.len() != WIRE_BYTES || c.player == 0 || (c.kind != 0 && !c.valid()) { return false }
+    buf[0] = PROTOCOL
+    buf[1] = c.kind
+    buf[2] = if c.baby { 1u8 } else { 0u8 }
+    buf[3] = c.variant
+    wire.put_u32_le(mut buf, 4, c.player)
+    wire.put_i32_le(mut buf, 8, c.source.dim)
+    wire.put_i32_le(mut buf, 12, c.source.x)
+    wire.put_i32_le(mut buf, 16, c.source.y)
+    wire.put_i32_le(mut buf, 20, c.source.z)
+    wire.put_u32_le(mut buf, 24, c.state)
+    wire.put_u64_le(mut buf, 28, c.mob)
+    wire.put_u32_le(mut buf, 36, 0)
+    true
+}
+
+pub fn decode(buf: [u8]) -> Option<Cargo> {
+    if buf.len() != WIRE_BYTES || buf[0] != PROTOCOL || buf[2] > 1 || wire.get_u32_le(buf, 36) != 0 {
+        return .None
+    }
+    let c = Cargo {
+        kind: buf[1], player: wire.get_u32_le(buf, 4),
+        baby: buf[2] != 0, variant: buf[3],
+        source: cell(wire.get_i32_le(buf, 8), wire.get_i32_le(buf, 12), wire.get_i32_le(buf, 16), wire.get_i32_le(buf, 20)),
+        state: wire.get_u32_le(buf, 24), mob: wire.get_u64_le(buf, 28),
+    }
+    if c.kind == 0 {
+        let clear = empty_cargo()
+        clear.player = c.player
+        if c.player != 0 && c == clear { return .Some(clear) }
+        return .None
+    }
+    if !c.valid() { return .None }
+    if animal(c.kind) {
+        let target = ai.EntityId { bits: c.mob }
+        if marrow.entity_network_id(target) is .None || target == marrow.player_entity(c.player) { return .None }
+    }
+    .Some(c)
+}
+
+pub fn send_visual(player: u32, c: Cargo) -> bool needs { marrow.Net } {
+    let msg = [0u8; 40]
+    encode(c, mut msg) && marrow.Net.send_player(player, channel(), msg)
+}
+
+pub fn broadcast(c: Cargo) needs { marrow.WorldRead, marrow.Net } {
+    let msg = [0u8; 40]
+    if !encode(c, mut msg) { return }
+    if c.kind != 0 {
+        let p = c.source
+        let _ = marrow.Net.send_tracking(p.dim, p.x >> 4i32, p.z >> 4i32, channel(), msg)
+        return
+    }
+    // A release contains only the network player ID. Include observers
+    // who moved out of tracking range between pickup and placement.
+    let ids = [0u32; 256]
+    let n = marrow.WorldRead.player_list(mut ids).to_u64()
+    for i in 0u64..n {
+        if ids[i] != 0 { let _ = marrow.Net.send_player(ids[i], channel(), msg) }
+    }
+}

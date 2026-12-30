@@ -1,0 +1,12 @@
+namespace carrytest_teleports
+
+pub fn on_world_load() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_TELEPORT_ACTIVE")
+}
+
+pub fn on_entity_teleport(ev: marrow.EntityTeleportEvent) needs { marrow.Core } {
+    if ev.cause == marrow.TELEPORT_CAUSE_MOD {
+        marrow.Core.log(.Info, "CARRY_TEST_VETO_TELEPORT")
+        marrow.Core.cancel_event()
+    }
+}

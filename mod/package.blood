@@ -1,0 +1,15 @@
+Package {
+    name: "carryon"
+    caps: []
+    unloaded: ["marrow.blood"]
+    deps: [
+        Dep { name: "marrow", caps: [] },
+        Dep { name: "prim", caps: [] },
+        Dep { name: "wire", caps: [] },
+        Dep { name: "manifest", caps: [] },
+        Dep { name: "semver", caps: [] },
+        Dep { name: "nbt", caps: [] },
+        Dep { name: "ai", caps: [] },
+        Dep { name: "world_mirror", caps: [] },
+    ]
+}

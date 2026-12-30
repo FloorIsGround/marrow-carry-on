@@ -1,0 +1,103 @@
+namespace carryon
+
+pub fn allowed_type(kind: u8) -> bool needs { marrow.Data } {
+    let id = target_name(kind)
+    if id.is_empty() { return false }
+    let group = if animal(kind) { marrow.TAG_KIND_ENTITY_TYPE } else { marrow.TAG_KIND_BLOCK }
+    let entry = prim.id_hash_full(id)
+    let buf = [0u8; 4096]
+    let n = marrow.Data.entry_tags(group, entry, mut buf)
+    if n < 0 || n.to_u64() > buf.len() { return false }
+    let tags = try { std.text.from_utf8_slice(buf[0..n.to_u64()])? } catch { std.Malformed { .. } => return false }
+    for tag in tags.split("\n") {
+        if tag == "carryon:block_blacklist" || tag == "carryon:entity_blacklist"
+            || tag == "forge:immovable" || tag == "forge:relocation_not_supported"
+            || tag == "c:immovable" || tag == "c:relocation_not_supported" { return false }
+    }
+    true
+}
+
+pub fn kind_for(hash: u64, is_mob: bool) -> u8 {
+    let lo = if is_mob { PIG } else { CHEST }
+    let hi = if is_mob { GOAT } else { BLACK_SHULKER_BOX }
+    for k in lo..(hi + 1u8) {
+        if hash == prim.id_hash_full(target_name(k)) { return k }
+    }
+    0
+}
+
+pub fn loaded(p: Cell) -> bool needs { marrow.WorldRead } {
+    p.valid() && marrow.WorldRead.is_loaded(p.dim, p.x >> 4i32, p.z >> 4i32)
+}
+
+// The server mirror can transiently read air for a section being installed.
+// Query the actual LevelChunk too. Neither missing data nor permission denied
+// is represented by an air block in this API.
+pub fn live(pid: u32, p: Cell) -> Option<u32> needs { marrow.WorldRead } {
+    if pid == 0 || !loaded(p) || !marrow.WorldRead.player_may_interact(pid, p.dim, p.x, p.y, p.z) { return .None }
+    let .Some(b) = marrow.WorldRead.block_destroy_info(pid, p.dim, p.x, p.y, p.z) else { return .None }
+    if b.restricted { return .None }
+    .Some(b.state_id)
+}
+
+pub fn mirrored(pid: u32, p: Cell) -> Option<u32> needs { marrow.WorldRead } {
+    let .Some(id) = live(pid, p) else { return .None }
+    if marrow.WorldRead.get_block(p.dim, p.x, p.y, p.z) != id { return .None }
+    .Some(id)
+}
+
+pub fn vacant_hands(pid: u32) -> bool needs { marrow.WorldRead } {
+    if pid == 0 { return false }
+    let slot = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if slot > 8 || marrow.WorldRead.player_open_menu(pid) is .Some(_) { return false }
+    let main = marrow.WorldRead.player_slot_get(pid, slot.to_u16())
+    let other = marrow.WorldRead.player_slot_get(pid, 40)
+    main.amount == 0 && main.key.bits == 0 && other.amount == 0 && other.key.bits == 0
+}
+
+pub fn participant(pid: u32, dim: i32) -> Option<marrow.PlayerMovementSample> needs { marrow.WorldRead } {
+    if pid == 0 { return .None }
+    let .Some(sample) = marrow.WorldRead.player_movement_sample(pid) else { return .None }
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return .None }
+    let flags = marrow.PLAYER_FLAG_DEAD | marrow.PLAYER_FLAG_SLEEPING | marrow.PLAYER_FLAG_FALL_FLYING
+        | marrow.PLAYER_FLAG_USING_ITEM | marrow.PLAYER_FLAG_SWIMMING
+    if sample.dim != dim || v.health <= 0.0 || (v.flags & flags) != 0 || v.vehicle.bits != 0
+        || (v.game_mode != marrow.GAME_MODE_SURVIVAL && v.game_mode != marrow.GAME_MODE_CREATIVE)
+        || !vacant_hands(pid) { return .None }
+    .Some(sample)
+}
+
+pub fn vec(x: f64, y: f64, z: f64) -> marrow.Vec3d { marrow.Vec3d { x, y, z } }
+
+pub fn eye(pid: u32, s: marrow.PlayerMovementSample) -> Option<marrow.Vec3d> needs { marrow.WorldRead } {
+    let .Some(height) = marrow.WorldRead.player_eye_height(pid) else { return .None }
+    if !(height >= 0.1 && height <= 3.0) { return .None }
+    .Some(vec(s.pos.x, s.pos.y + height.to_f64(), s.pos.z))
+}
+
+pub const DEG: f64 = 0.017453292519943295
+
+pub fn look(yaw: f32, pitch: f32) -> marrow.Vec3d {
+    let y = yaw.to_f64() * DEG
+    let p = pitch.to_f64() * DEG
+    vec(-std.f64.sin(y) * std.f64.cos(p), -std.f64.sin(p), std.f64.cos(y) * std.f64.cos(p))
+}
+
+pub fn aimed(pid: u32, s: marrow.PlayerMovementSample, p: Cell, face: u8, reach: f32) -> bool needs { marrow.WorldRead } {
+    let .Some(o) = eye(pid, s) else { return false }
+    let .Some(hit) = marrow.WorldRead.raycast_shapes(p.dim, o, look(s.yaw, s.pitch), reach, marrow.RAYCAST_OUTLINE)
+        else { return false }
+    hit.x == p.x && hit.y == p.y && hit.z == p.z && hit.face == face && hit.dist <= reach && hit.dist >= 0.0
+}
+
+pub fn free_volume(p: Cell, height: f64, except: u64) -> bool needs { marrow.WorldRead } {
+    let box_min = vec(p.x.to_f64() + 0.001, p.y.to_f64() + 0.001, p.z.to_f64() + 0.001)
+    let box_max = vec(p.x.to_f64() + 0.999, p.y.to_f64() + height, p.z.to_f64() + 0.999)
+    let ids = [ai.ENTITY_NULL; 16]
+    let n = marrow.WorldRead.entity_query_box(p.dim, box_min, box_max, mut ids).to_u64()
+    if n >= ids.len() { return false }
+    for i in 0u64..n {
+        if ids[i].bits != except { return false }
+    }
+    true
+}

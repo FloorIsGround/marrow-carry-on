@@ -1,0 +1,13 @@
+/build/
+.blood/
+.blood-db/
+__pycache__/
+*.pyc
+*.log
+*.clot
+*.jar
+*.zip
+*.marrow
+*.so
+*.dll
+*.bcfg.local

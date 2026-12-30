@@ -1,0 +1,94 @@
+namespace carryon
+
+priv fn sample_cargo() -> Cargo {
+    Cargo { player: 10, kind: CHEST, source: cell(0, 6, 81, 7), state: 47, mob: 0, baby: false, variant: 0 }
+}
+
+priv fn test_hold(c: Cargo) -> Hold {
+    Hold { load: c, owner: (1, 10), identity: (2, 3), began: 77, discontinuities: 5, slot: 0 }
+}
+
+test "target table distinguishes ineligible values" {
+    assert target_name(0).is_empty()
+    assert target_name(255).is_empty()
+    assert target_name(CHEST) == "minecraft:chest"
+    assert target_name(PIG) == "minecraft:pig"
+    for k in 1u8..(GOAT + 1u8) {
+        assert !target_name(k).is_empty()
+        for j in 1u8..k { assert target_name(j) != target_name(k) }
+    }
+    assert weight(PIG, false) == -0.15
+    assert weight(CHICKEN, false) == -0.15
+    assert weight(COW, false) == -0.30
+    assert weight(SHEEP, true) == -0.15
+}
+
+test "adjacent faces and negative chunk boundaries" {
+    let p = cell(0, -1, 0, -16)
+    assert p.offset(0) == .Some(cell(0, -1, -1, -16))
+    assert p.offset(1) == .Some(cell(0, -1, 1, -16))
+    assert p.offset(2) == .Some(cell(0, -1, 0, -17))
+    assert p.offset(3) == .Some(cell(0, -1, 0, -15))
+    assert p.offset(4) == .Some(cell(0, -2, 0, -16))
+    assert p.offset(5) == .Some(cell(0, 0, 0, -16))
+    assert p.offset(6) is .None
+    assert cell(0, 2147483647, 0, 0).offset(5) is .None
+    assert same_chunk(p, cell(0, -16, 100, -1))
+    assert !same_chunk(p, cell(0, 0, 0, -16))
+    assert !same_chunk(p, cell(0, -1, 0, -17))
+    assert !same_chunk(p, cell(-1, -1, 0, -16))
+}
+
+test "one owner and one target per hold" {
+    let st = carriers()
+    let c = sample_cargo()
+    assert st.available(c)
+    st.active.push(test_hold(c))
+    assert st.find(10) == .Some(0)
+    assert st.reserved(c.source)
+    assert !st.available(c)
+    c.player = 11
+    assert !st.available(c)
+    c.source.x += 1
+    assert st.available(c)
+    c.player = 10
+    assert !st.available(c)
+    c.player = 11
+    c.kind = PIG
+    assert !st.available(c)
+    c.state = 0
+    c.mob = 47
+    assert st.available(c)
+    st.active.push(test_hold(c))
+    c.player = 12
+    c.source.x += 2
+    assert !st.available(c)
+    c.mob = 48
+    assert st.available(c)
+}
+
+test "bounds for reach and expired or rewound ticks" {
+    assert within(1.5, 2.0, 0.0, 2.5)
+    assert !within(1.5, 2.0, 0.01, 2.5)
+    assert !within(0.0, 0.0, 0.0, -1.0)
+    assert !within(0.0, 0.0, 0.0, 100.0)
+    assert elapsed(98, 102) == 4
+    assert elapsed(100, 1) == MAX_TICKS
+    assert elapsed(std.u64.MAX, 0) == MAX_TICKS
+}
+
+test "all malformed cargo discriminants fail closed" {
+    let c = sample_cargo()
+    for k in 0u32..256u32 {
+        c.kind = k.to_u8()
+        c.state = 1
+        c.mob = 0
+        assert c.valid() == (k >= 1 && k <= 26)
+        c.mob = 7
+        assert !c.valid()
+        c.state = 0
+        assert c.valid() == (k >= 27 && k <= 33)
+        c.mob = 0
+        assert !c.valid()
+    }
+}

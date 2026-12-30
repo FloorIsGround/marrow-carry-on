@@ -1,0 +1,150 @@
+namespace carryon
+
+test "full observer table keeps each owner and expires exactly once" {
+    let st = carriers()
+    let v = views()
+    for i in 0u64..MAX_CARRIERS {
+        let c = sample_cargo()
+        c.source.x += i.to_i32()
+        c.player += i.to_u32()
+        assert st.available(c)
+        st.active.push(test_hold(c))
+        receive(mut v, c, i)
+        receive(mut v, c, i)
+        assert st.find(c.player) == .Some(i)
+        assert st.reserved(c.source)
+        assert v.entries.len() == i + 1
+    }
+    let extra = sample_cargo()
+    extra.player = 200
+    extra.source.x = 200
+    assert !st.available(extra)
+    receive(mut v, extra, 90)
+    assert v.entries.len() == MAX_CARRIERS
+    let clear = empty_cargo()
+    clear.player = st.active[7].load.player
+    receive(mut v, clear, 120)
+    receive(mut v, clear, 120)
+    assert v.entries.len() == MAX_CARRIERS - 1
+    for sight in v.entries { assert sight.load.player != clear.player }
+    receive(mut v, extra, 120)
+    expire(mut v, TIMEOUT_NS + 90)
+    assert v.entries.len() == 1 && v.entries[0].load == extra
+    expire(mut v, TIMEOUT_NS + 120)
+    assert v.entries.is_empty()
+}
+
+test "a pending mount reserves the vehicle and rider without locking other mobs" {
+    let st = carriers()
+    let c = sample_cargo()
+    c.kind = CHICKEN
+    c.state = 0
+    c.mob = 81
+    let h = test_hold(c)
+    h.mount = 82
+    st.active.push(h)
+    assert st.mob_reserved(81) && st.mob_reserved(82) && !st.mob_reserved(0)
+    c.player += 1
+    assert !st.available(c)
+    c.kind = PIG
+    c.mob = 82
+    assert !st.available(c)
+    c.mob = 83
+    assert st.available(c)
+    st.active.clear()
+    assert !st.mob_reserved(81) && !st.mob_reserved(82)
+}
+
+// Exercise the real release handler with two distinct permissions. The click
+// is on an allowed floor. The air cell immediately above it is denied.
+priv layer SoloPack(slot: u32): marrow.Core needs { marrow.Core } {
+    fn mod_count() -> u32 { 1 }
+    fn self_mod_slot() -> u32 { slot }
+    ..
+}
+
+priv layer ProtectedSpot(owner: (u64, u64)): marrow.WorldRead needs { marrow.WorldRead, marrow.Core } {
+    fn player_uuid(_player_id: u32) -> Option<(u64, u64)> { .Some(owner) }
+    fn player_selected_slot(_player_id: u64) -> u32 { 0 }
+    fn player_eye_height(_player_id: u32) -> Option<f32> { .Some(1.62) }
+    fn player_vitals(_player_id: u32) -> Option<marrow.PlayerVitals> {
+        let v = marrow.player_vitals_empty()
+        v.health = 20.0f32
+        v.max_health = 20.0f32
+        v.game_mode = marrow.GAME_MODE_SURVIVAL
+        .Some(v)
+    }
+    fn player_movement_sample(_player_id: u32) -> Option<marrow.PlayerMovementSample> {
+        .Some(marrow.PlayerMovementSample {
+            dim: 0, pos: vec(6.5, 81.0, 5.5), yaw: -45.0, pitch: 30.0, discontinuities: 5,
+        })
+    }
+    fn raycast_shapes(_dim: i32, _origin: marrow.Vec3d, _dir: marrow.Vec3d,
+                      _max_dist: f32, _flags: u32) -> Option<marrow.BlockHit> {
+        .Some(marrow.BlockHit {
+            dim: 0, x: 8, y: 80, z: 7, face: prim.FACE_UP, block_id: 1,
+            hit_pos: vec(8.5, 81.0, 7.5), dist: 3.26,
+        })
+    }
+    fn player_may_interact(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> bool {
+        let allowed = marrow.WorldRead.player_may_interact(player_id, dim, x, y, z)
+        if !allowed && x == 8 && y == 81 && z == 7 { marrow.Core.log(.Info, "denied destination") }
+        allowed
+    }
+    ..
+}
+
+priv layer NoStaging(air: u32): marrow.WorldWrite needs { marrow.WorldWrite, marrow.Core } {
+    fn set_block_flags(_dim: i32, _x: i32, _y: i32, _z: i32, state_id: u32, _flags: u32) -> bool {
+        if state_id == air { marrow.Core.log(.Error, "unexpected retirement") }
+        else { marrow.Core.log(.Error, "unexpected staging") }
+        false
+    }
+    fn set_block_entity_nbt(_dim: i32, _x: i32, _y: i32, _z: i32, _flags: u32, _nbt_bytes: [u8]) -> bool {
+        marrow.Core.log(.Error, "unexpected payload write")
+        false
+    }
+    ..
+}
+
+test "permission on the hit face never substitutes for permission on the landing" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let raw = nbt.encode_nbt(nbt.parse_snbt("{CustomName:'Lunch',Items:[{Slot:4b,id:'minecraft:diamond',count:5}]}")?)
+    let h = test_hold(sample_cargo())
+    h.identity = block_fingerprint(raw.view_of())
+    let owner = h.owner
+    let fingerprint = h.identity
+    let c = h.load
+    let s = c.source
+    let pid = c.player
+    let _ = marrow.sim_add_player(sim, pid, 0, vec(6.5, 81.0, 5.5))
+    marrow.sim_set_chunk_loaded(sim, 0, 0, 0, true)
+    marrow.sim_set_player_may_interact(sim, pid, 0, s.x, s.y, s.z, true)
+    marrow.sim_set_player_may_interact(sim, pid, 0, 8, 80, 7, true)
+    marrow.sim_set_player_may_interact(sim, pid, 0, 8, 81, 7, false)
+    let st = carriers()
+    st.clock = 120
+    st.active.push(h)
+    provide { marrow.SimHost(sim) } {
+        assert set_at(s, 47) && set_at(cell(0, 8, 80, 7), 1)
+        assert marrow.WorldWrite.set_block_entity_nbt(0, s.x, s.y, s.z, marrow.BE_NBT_INCLUDE_COMPONENTS, raw.view_of())
+        provide { CellState(0), SoloPack(0) } {
+            provide { ProtectedSpot(owner), NoStaging(0) } {
+                for _ in 0u32..3u32 {
+                    release_at(mut st, 0, cell(0, 8, 80, 7), prim.FACE_UP)
+                    assert st.find(pid) == .Some(0) && st.reserved(s)
+                    assert st.active[0].load == c && st.active[0].identity == fingerprint
+                    assert intact(pid, s, raw.view_of())
+                    assert marrow.WorldRead.get_block(0, 8, 81, 7) == 0
+                    st.clock += 8
+                }
+            }
+        }
+    }
+    let denied = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut host: marrow.SimState| -> u64 {
+        for entry in host.logs { assert entry.1 == "denied destination" }
+        host.logs.len()
+    })
+    assert denied == 3
+}

@@ -1,0 +1,144 @@
+namespace carryon
+
+test "container weight tracks five measured ranges including component-heavy single items" {
+    for size in 0u64..32769u64 {
+        let value = container_weight(BARREL, size)
+        assert value >= -0.75 && value <= -0.15
+        if size != 0 { assert value <= container_weight(BARREL, size - 1) }
+    }
+    // Encoded sizes from the same single-slot, varying-metadata fixture.
+    for n in [225u64, 327u64, 397u64] { assert container_weight(BARREL, n) == -0.15 }
+    for n in [429u64, 837u64, 875u64] { assert container_weight(BARREL, n) == -0.30 }
+    for n in [907u64, 939u64, 1385u64] { assert container_weight(BARREL, n) == -0.45 }
+    for n in [1417u64, 1449u64, 1895u64] { assert container_weight(BARREL, n) == -0.60 }
+    for n in [1927u64, 1959u64, 2673u64] { assert container_weight(BARREL, n) == -0.75 }
+    assert container_weight(CHEST, 905) == -0.45
+    assert container_weight(BARREL, 905) == -0.30
+    assert container_weight(SHULKER_BOX, 892) == -0.30
+}
+
+test "authority rejects malformed container data and unsafe metadata" {
+    let good = nbt.encode_nbt(nbt.parse_snbt("{CustomName:'Lunch',Items:[{Slot:2b,id:'minecraft:diamond',count:5,components:{'minecraft:custom_data':{sample:7}}}]}")?)
+    assert payload_slots(CHEST, good.view_of()) == .Some(1)
+    assert payload_slots(BARREL, good.view_of()) == .Some(1)
+    assert payload_slots(PIG, good.view_of()) is .None
+    for n in 0u64..good.len() { assert payload_slots(CHEST, good.view_of()[0..n]) is .None }
+    for text in ["{Items:'no'}", "{x:1}", "{id:'minecraft:chest'}", "{lock:{}}", "{Lock:'A'}",
+                 "{components:{'minecraft:lock':{}}}", "{LootTable:'minecraft:chests/shipwreck_treasure'}",
+                 "{Items:[{Slot:-1b,id:'minecraft:stone'}]}", "{Items:[{Slot:27b,id:'minecraft:stone'}]}",
+                 "{Items:[{Slot:1,id:'minecraft:air'}]}", "{Items:[{Slot:1,id:'minecraft:stone',count:0}]}",
+                 "{Items:[{Slot:2,id:'minecraft:paper'},{Slot:2,id:'minecraft:apple'}]}"] {
+        let raw = nbt.encode_nbt(nbt.parse_snbt(text)?)
+        assert payload_slots(CHEST, raw.view_of()) is .None
+    }
+    for text in ["{lit_time_remaining:3s}", "{cooking_time_spent:22s}", "{Items:[{Slot:3,id:'minecraft:coal'}]}"] {
+        let raw = nbt.encode_nbt(nbt.parse_snbt(text)?)
+        assert payload_slots(FURNACE, raw.view_of()) is .None
+    }
+    let empty = nbt.encode_nbt(nbt.parse_snbt("{}")?)
+    assert payload_slots(CHEST, empty.view_of()) == .Some(0)
+}
+
+test "mounted or leashed animals are ineligible" {
+    assert animal_variant(PIG, "{id:'minecraft:pig'}") == .Some(0)
+    assert animal_variant(COW, "{Passengers:[{id:'minecraft:chicken'}]}") is .None
+    assert animal_variant(PIG, "{leash:{X:7,Y:1,Z:4}}") is .None
+    assert animal_variant(PIG, "{leash:") is .None
+    assert animal_variant(SHEEP, "{Color:14b}") == .Some(14)
+    assert animal_variant(SHEEP, "{color:'blue'}") == .Some(11)
+    assert animal_variant(SHEEP, "{color:'unknown'}") is .None
+    assert animal_variant(SHEEP, "{Color:-1}") is .None
+    assert animal_cell(3, vec(-0.015, 22.75, -16.0)) == .Some(cell(3, -1, 22, -16))
+}
+
+test "a stale or cross-world pose never reappears" {
+    let st = views()
+    let c = sample_cargo()
+    receive(mut st, c, 123)
+    assert st.entries.len() == 1
+    receive(mut st, c, 910)
+    expire(mut st, 123 + TIMEOUT_NS)
+    assert st.entries.len() == 1
+    expire(mut st, 910 + TIMEOUT_NS)
+    assert st.entries.is_empty()
+    receive(mut st, c, 123)
+    let wid = marrow.world_identity_empty()
+    wid.dim_epoch = 1
+    sync_level(mut st, wid)
+    assert st.entries.is_empty()
+    receive(mut st, c, 124)
+    expire(mut st, 123)
+    assert st.entries.is_empty()
+    receive(mut st, c, 124)
+    let clear = empty_cargo()
+    clear.player = c.player
+    receive(mut st, clear, 124)
+    assert st.entries.is_empty()
+}
+
+test "only physical game controls that conflict with carrying are blocked" {
+    let ev = marrow.RawInputEvent {
+        kind: marrow.RAW_INPUT_KEY, action: marrow.RAW_INPUT_ACTION_PRESS,
+        mods: 0, flags: 0, code: 0, native_code: 0, action_mask: 0,
+    }
+    for k in 0u32..marrow.ACTION_COUNT {
+        ev.action_mask = 1u32 << k
+        assert input_blocked(ev) == (k == marrow.ACTION_ATTACK || k >= marrow.ACTION_HOTBAR_1)
+    }
+    ev.action = marrow.RAW_INPUT_ACTION_RELEASE
+    assert !input_blocked(ev)
+    ev.kind = marrow.RAW_INPUT_SCROLL
+    assert input_blocked(ev)
+}
+
+test "only recognized coat and horn fields are sent for each species" {
+    assert animal_variant(PIG, "{variant:'minecraft:cold'}") == .Some(2)
+    assert animal_variant(COW, "{variant:'minecraft:warm'}") == .Some(1)
+    assert animal_variant(SHEEP, "{Color:12b,Sheared:1b}") == .Some(28)
+    assert animal_variant(GOAT, "{HasLeftHorn:1b,HasRightHorn:0b}") == .Some(2)
+    assert animal_variant(MOOSHROOM, "{Type:'brown'}") == .Some(1)
+    assert animal_variant(RABBIT, "{RabbitType:99}") is .None
+    let c = empty_cargo()
+    for k in PIG..(GOAT + 1u8) {
+        c.kind = k
+        for i in 0u32..256u32 {
+            c.variant = i.to_u8()
+            if !valid_variant(k, c.variant) { assert appearance(c) == "" } else {
+                c.baby = true
+                assert animal_variant(k, appearance(c)) == .Some(c.variant)
+                c.baby = false
+                assert animal_variant(k, appearance(c)) == .Some(c.variant)
+            }
+        }
+    }
+}
+
+test "modifier transitions bind only to the authenticated connection and expire" {
+    let s = carriers()
+    key_event(mut s, 11, [])
+    key_event(mut s, 11, [PROTOCOL, 1u8, 99u8])
+    key_event(mut s, 11, [PROTOCOL, 2u8])
+    key_event(mut s, 0, [PROTOCOL, 1u8])
+    assert s.keys.is_empty()
+    key_event(mut s, 11, [PROTOCOL, 1u8])
+    assert pressed(s, 11) && !pressed(s, 12)
+    key_event(mut s, 12, [PROTOCOL, 0u8])
+    assert pressed(s, 11)
+    key_event(mut s, 11, [PROTOCOL, 0u8])
+    assert !pressed(s, 11)
+    for i in 1u32..400u32 { key_event(mut s, i, [PROTOCOL, 1u8]) }
+    assert s.keys.len() == 256
+    s.clock = KEY_LIFETIME
+    assert !pressed(s, 1)
+    expire_keys(mut s)
+    assert s.keys.is_empty()
+}
+
+test "direct animal read must match the mirrored handle, UUID and species" {
+    let doc = "{id:'minecraft:cow',UUID:[I;1,-1,0,-2],variant:'minecraft:warm'}"
+    let id = (0x1FFFFFFFFu64, 0xFFFFFFFEu64)
+    assert read_animal(COW, doc, .Some(id)) == .Some(1)
+    assert read_animal(PIG, doc, .Some(id)) is .None
+    assert read_animal(COW, doc, .Some((0, 0))) is .None
+    assert read_animal(COW, "{id:'minecraft:cow'}", .Some(id)) is .None
+}

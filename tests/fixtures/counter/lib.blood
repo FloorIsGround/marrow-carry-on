@@ -1,0 +1,14 @@
+namespace carrytest_counter
+
+// This companion observes inputs. It never calls cancel_event.
+pub fn on_world_load() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_COUNTER_ACTIVE")
+}
+
+pub fn on_block_interact() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_COUNTER_BLOCK")
+}
+
+pub fn on_entity_interact() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_COUNTER_ENTITY")
+}

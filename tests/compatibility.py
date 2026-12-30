@@ -1,0 +1,121 @@
+"""Opt-in companion mods, claim vetoes, tags and key rebinding."""
+
+from scene import ANIMAL, LANDING, PIG, SOURCE
+
+
+def unreviewed(s):
+    s.platform()
+    s.load()
+    s.take()
+    s.mass(100, "unlisted_handler")
+    s.intact("refused_move")
+    s.reset()
+    s.cmd("summon pig 103.5 100 101.5 " + PIG)
+    s.wait(12)
+    s.take((103.5, 100.2, 101.5))
+    s.mass(100, "refused_mob")
+    s.check("positioned 103.5 100 101.5 " + ANIMAL, "refused_pig_safe")
+
+
+def claims(s):
+    """Prove the veto hooks actually fire as well as checking the port."""
+    s.platform()
+    s.load()
+    s.take()
+    s.mass(100, "conflicting_claim")
+    s.intact("claim_safe")
+    s.reset()
+    s.cmd("gamemode creative CarryA")
+    s.cmd("setblock 100 100 102 stone")
+    s.wait(9)
+    s.look(100.5, 100.3, 102.5)
+    s.click(button="left")
+    s.wait(9)
+    s.check("if block 100 100 102 stone", "vanilla_break_denied")
+    s.cmd("item replace entity CarryA weapon.mainhand with cobblestone")
+    s.wait(9)
+    s.drop()
+    s.check(f"if block {LANDING} air", "vanilla_place_denied")
+    s.cmd("item replace entity CarryA weapon.mainhand with air")
+    s.cmd("gamemode survival CarryA")
+    s.cmd("summon pig 103.5 100 101.5 " + PIG)
+    s.wait(10)
+    s.take((103.5, 100.2, 101.5))
+    s.mass(100, "animal_claim")
+    s.check("positioned 103.5 100 101.5 " + ANIMAL, "animal_claim_safe")
+    s.intact("claim_finished")
+
+
+def teleports(s):
+    s.platform()
+    s.cmd("summon pig 101.5 100 103.5 " + PIG)
+    s.wait(10)
+    s.take((101.5, 100.2, 103.5))
+    # Nested teleports skip the host's cancellation hook in 0.3.26. The
+    # transfer must be refused before a reservation is opened.
+    s.mass(100, "extended_veto_preflight")
+    s.drop()
+    s.check("positioned 101.5 100 103.5 " + ANIMAL, "teleport_denied")
+    s.mass(100, "extended_veto_clean")
+    s.cmd("tp @e[tag=cargo] 109.5 100 109.5")
+    s.load()
+    s.take()
+    s.mass(85, "independent_block")
+    s.drop()
+    s.intact("independent_allowed", LANDING, SOURCE)
+
+
+def deny(s):
+    s.platform()
+    s.load()
+    s.check(f"if block {SOURCE} #carryon:block_blacklist", "block_tag_present")
+    s.take()
+    s.mass(100, "block_blacklist")
+    s.intact("tag_safe")
+    s.reset()
+    s.cmd("summon pig 103.5 100 101.5 " + PIG)
+    s.wait(10)
+    s.check("if entity @e[tag=cargo,type=#carryon:entity_blacklist]", "mob_tag_present")
+    s.take((103.5, 100.2, 101.5))
+    s.mass(100, "mob_blacklist")
+    s.check("positioned 103.5 100 101.5 " + ANIMAL, "tag_preserves_animal")
+    s.cmd("tp @e[tag=cargo] 109.5 100 109.5")
+    s.cmd("item replace block " + SOURCE + " container.1 with air")
+    s.cmd("setblock " + SOURCE + " air")
+    for block, tag in [("dropper", "c:immovable"), ("smoker", "c:relocation_not_supported")]:
+        s.load(block)
+        s.check(f"if block {SOURCE} #{tag}", block + "_tag")
+        s.take()
+        s.mass(100, block + "_refused")
+        s.intact(block + "_untouched")
+        s.reset()
+        s.cmd(f"item replace block {SOURCE} container.1 with air")
+        s.cmd(f"setblock {SOURCE} air")
+    for mob, tag in [("chicken", "c:relocation_not_supported"), ("cow", "c:immovable")]:
+        s.cmd(f'summon {mob} 101.5 100 103.5 {{NoAI:1b,Tags:["excluded"]}}')
+        s.wait(12)
+        s.check(f"if entity @e[tag=excluded,type=#{tag}]", mob + "_tag")
+        s.take((101.5, 100.22, 103.5))
+        s.mass(100, mob + "_refused")
+        s.check(f"positioned 101.5 100 103.5 if entity @e[type={mob},tag=excluded,distance=..0.01]", mob + "_stays")
+        s.cmd(f"tp @e[type={mob},tag=excluded] 118.5 100 108.5")
+        s.wait(8)
+    s.load("barrel")
+    s.take()
+    s.mass(85, "other_block_still_works")
+    s.drop()
+    s.intact("other_block_moved", LANDING, SOURCE)
+
+
+def rebind(s):
+    s.platform()
+    s.load("barrel")
+    s.take()
+    s.mass(100, "shift_unbound")
+    s.intact("old_key_does_nothing")
+    s.reset()
+    s.take(key="h")
+    s.mass(85, "new_key_held")
+    s.drop()
+    s.mass(100, "new_key_released")
+    s.intact("new_key_moved", LANDING, SOURCE)

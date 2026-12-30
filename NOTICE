@@ -1,0 +1,30 @@
+Carry On for Marrow
+SPDX-License-Identifier: LGPL-3.0-only
+
+Original Carry On
+Copyright (c) the original Carry On authors and contributors
+Tschipp, Purplicious_Cow and cy4n
+https://www.curseforge.com/minecraft/mc-mods/carry-on
+https://www.curseforge.com/minecraft/mc-mods/carry-on/files/4882500
+https://github.com/Tschipp/CarryOn/blob/0d9e6cf32e9fef32e4b5af1eb317da432dd60c7b/LICENSE
+
+Independent Marrow implementation
+Copyright (c) 2026 FloorIsGround and contributors
+
+Change notice, 2026-12-30
+This community port independently implements selected behavior of Carry On
+2.1.2.7 for Forge 1.20.1 in Blood for Marrow and Minecraft 26.4.1. Interaction
+handling, permission checks, persistence strategy, synchronization, rendering
+and tests were written afresh. It contains no upstream implementation code,
+binaries, logo, textures or sounds. The game supplies vanilla models and
+sounds at run time. No endorsement by the original developers, Mojang or
+Microsoft is implied.
+
+This software is distributed under version 3 only of the GNU Lesser General
+Public License, without any warranty. See LICENSE for its terms and
+LICENSE-GPLv3 for the incorporated GNU General Public License version 3.
+The .marrow code layer contains editable Blood sources. To modify and
+rebuild, extract the code layer and any matching asset layer into the same
+empty directory. Using Blood 0.0.26 and the Marrow 0.3.26 CLI and SDK,
+run marrow check . --blood --sandbox --strict-wiring, then marrow pack .
+--no-shrink -o ../dist. Install your rebuilt pack on both sides.

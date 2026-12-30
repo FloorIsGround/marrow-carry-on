@@ -1,0 +1,252 @@
+namespace carryon
+
+// Policy and positions use no host services. Cargo is a reservation, never
+// serialized game data. Zero is reserved for a release on the wire.
+pub const CHEST: u8 = 1
+pub const BARREL: u8 = 2
+pub const FURNACE: u8 = 3
+pub const SMOKER: u8 = 4
+pub const BLAST_FURNACE: u8 = 5
+pub const TRAPPED_CHEST: u8 = 6
+pub const DISPENSER: u8 = 7
+pub const DROPPER: u8 = 8
+pub const HOPPER: u8 = 9
+pub const SHULKER_BOX: u8 = 10
+pub const WHITE_SHULKER_BOX: u8 = 11
+pub const ORANGE_SHULKER_BOX: u8 = 12
+pub const MAGENTA_SHULKER_BOX: u8 = 13
+pub const LIGHT_BLUE_SHULKER_BOX: u8 = 14
+pub const YELLOW_SHULKER_BOX: u8 = 15
+pub const LIME_SHULKER_BOX: u8 = 16
+pub const PINK_SHULKER_BOX: u8 = 17
+pub const GRAY_SHULKER_BOX: u8 = 18
+pub const LIGHT_GRAY_SHULKER_BOX: u8 = 19
+pub const CYAN_SHULKER_BOX: u8 = 20
+pub const PURPLE_SHULKER_BOX: u8 = 21
+pub const BLUE_SHULKER_BOX: u8 = 22
+pub const BROWN_SHULKER_BOX: u8 = 23
+pub const GREEN_SHULKER_BOX: u8 = 24
+pub const RED_SHULKER_BOX: u8 = 25
+pub const BLACK_SHULKER_BOX: u8 = 26
+pub const PIG: u8 = 27
+pub const CHICKEN: u8 = 28
+pub const COW: u8 = 29
+pub const SHEEP: u8 = 30
+pub const RABBIT: u8 = 31
+pub const MOOSHROOM: u8 = 32
+pub const GOAT: u8 = 33
+
+pub const MAX_CARRIERS: u64 = 32
+pub const MAX_TICKS: u64 = 2400
+pub const REPEAT_GUARD: u64 = 6
+
+pub fn target_name(kind: u8) -> str {
+    match kind {
+        CHEST => "minecraft:chest",
+        BARREL => "minecraft:barrel",
+        FURNACE => "minecraft:furnace",
+        SMOKER => "minecraft:smoker",
+        BLAST_FURNACE => "minecraft:blast_furnace",
+        TRAPPED_CHEST => "minecraft:trapped_chest",
+        DISPENSER => "minecraft:dispenser",
+        DROPPER => "minecraft:dropper",
+        HOPPER => "minecraft:hopper",
+        SHULKER_BOX => "minecraft:shulker_box",
+        WHITE_SHULKER_BOX => "minecraft:white_shulker_box",
+        ORANGE_SHULKER_BOX => "minecraft:orange_shulker_box",
+        MAGENTA_SHULKER_BOX => "minecraft:magenta_shulker_box",
+        LIGHT_BLUE_SHULKER_BOX => "minecraft:light_blue_shulker_box",
+        YELLOW_SHULKER_BOX => "minecraft:yellow_shulker_box",
+        LIME_SHULKER_BOX => "minecraft:lime_shulker_box",
+        PINK_SHULKER_BOX => "minecraft:pink_shulker_box",
+        GRAY_SHULKER_BOX => "minecraft:gray_shulker_box",
+        LIGHT_GRAY_SHULKER_BOX => "minecraft:light_gray_shulker_box",
+        CYAN_SHULKER_BOX => "minecraft:cyan_shulker_box",
+        PURPLE_SHULKER_BOX => "minecraft:purple_shulker_box",
+        BLUE_SHULKER_BOX => "minecraft:blue_shulker_box",
+        BROWN_SHULKER_BOX => "minecraft:brown_shulker_box",
+        GREEN_SHULKER_BOX => "minecraft:green_shulker_box",
+        RED_SHULKER_BOX => "minecraft:red_shulker_box",
+        BLACK_SHULKER_BOX => "minecraft:black_shulker_box",
+        PIG => "minecraft:pig",
+        CHICKEN => "minecraft:chicken",
+        COW => "minecraft:cow",
+        SHEEP => "minecraft:sheep",
+        RABBIT => "minecraft:rabbit",
+        MOOSHROOM => "minecraft:mooshroom",
+        GOAT => "minecraft:goat",
+        _ => "",
+    }
+}
+
+pub fn container(kind: u8) -> bool {
+    kind >= CHEST && kind <= BLACK_SHULKER_BOX
+}
+
+pub fn chest(kind: u8) -> bool { kind == CHEST || kind == TRAPPED_CHEST }
+
+pub fn animal(kind: u8) -> bool {
+    kind >= PIG && kind <= GOAT
+}
+
+pub fn weight(kind: u8, baby: bool) -> f64 {
+    if !baby && (kind == COW || kind == SHEEP || kind == MOOSHROOM || kind == GOAT) {
+        return -0.30f64
+    }
+    -0.15f64
+}
+
+@derive(Copy, Eq)
+pub struct Cell {
+    pub dim: i32
+    pub x: i32
+    pub y: i32
+    pub z: i32
+}
+
+pub fn cell(dim: i32, x: i32, y: i32, z: i32) -> Cell {
+    Cell { dim, x, y, z }
+}
+
+pub fn Cell.valid(p: Cell) -> bool {
+    p.x >= -29999984 && p.x < 29999984 && p.z >= -29999984 && p.z < 29999984
+        && p.y >= -2048 && p.y < 2048
+}
+
+pub fn Cell.offset(p: Cell, face: u8) -> Option<Cell> {
+    if !p.valid() { return .None }
+    let q = p
+    match face {
+        0 => { q.y -= 1 },
+        1 => { q.y += 1 },
+        2 => { q.z -= 1 },
+        3 => { q.z += 1 },
+        4 => { q.x -= 1 },
+        5 => { q.x += 1 },
+        _ => return .None,
+    }
+    if q.valid() { .Some(q) } else { .None }
+}
+
+pub fn same_chunk(a: Cell, b: Cell) -> bool {
+    a.dim == b.dim && (a.x >> 4i32) == (b.x >> 4i32) && (a.z >> 4i32) == (b.z >> 4i32)
+}
+
+pub fn within(x: f64, y: f64, z: f64, radius: f64) -> bool {
+    radius > 0.0 && radius <= 64.0 && x * x + y * y + z * z <= radius * radius
+}
+
+pub fn near_cell(x: f64, y: f64, z: f64, p: Cell, reach: f64) -> bool {
+    within(x - (p.x.to_f64() + 0.5), y - (p.y.to_f64() + 0.5), z - (p.z.to_f64() + 0.5), reach)
+}
+
+@derive(Copy, Eq)
+pub struct Cargo {
+    pub player: u32
+    pub kind: u8
+    pub source: Cell
+    pub state: u32
+    pub mob: u64
+    pub baby: bool
+    pub variant: u8
+}
+
+pub fn empty_cargo() -> Cargo {
+    Cargo { player: 0, kind: 0, source: cell(0, 0, 0, 0), state: 0, mob: 0, baby: false, variant: 0 }
+}
+
+pub fn valid_variant(kind: u8, index: u8) -> bool {
+    match kind {
+        PIG | COW | CHICKEN => index < 3,
+        SHEEP => index < 32,
+        RABBIT => index <= 5,
+        MOOSHROOM => index < 2,
+        GOAT => index < 4,
+        _ => false,
+    }
+}
+
+pub fn Cargo.valid(c: Cargo) -> bool {
+    if c.player == 0 || !c.source.valid() { return false }
+    if animal(c.kind) {
+        return c.mob != 0 && c.state == 0 && valid_variant(c.kind, c.variant)
+    }
+    container(c.kind) && c.state > 0 && c.state < 0x40000000u32
+        && c.mob == 0 && !c.baby && c.variant == 0
+}
+
+pub fn overlap(a: Cargo, b: Cargo) -> bool {
+    if a.player == b.player { return true }
+    if animal(a.kind) { return a.mob == b.mob }
+    !animal(b.kind) && a.source == b.source
+}
+
+pub struct Hold {
+    pub load: Cargo
+    pub owner: (u64, u64)
+    pub identity: (u64, u64)
+    pub began: u64
+    pub discontinuities: u64
+    pub slot: u32
+    // The .26 mount call is queued. Lock both live handles while the server
+    // drains that command, with no speculative second teleport or spawn.
+    pub mount: u64 = 0
+    pub queued: u64 = 0
+}
+
+pub struct Carriers {
+    pub active: Vec<Hold>
+    pub clock: u64
+    pub keys: Vec<Press>
+}
+
+pub fn carriers() -> Carriers { Carriers { active: Vec.new<Hold>(), clock: 0, keys: Vec.new<Press>() } }
+
+pub fn Carriers.find(s: Carriers, player: u32) -> Option<u64> {
+    for i in 0u64..s.active.len() {
+        if s.active[i].load.player == player { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Carriers.available(s: Carriers, c: Cargo) -> bool {
+    if !c.valid() || s.active.len() >= MAX_CARRIERS { return false }
+    for h in s.active {
+        if overlap(h.load, c) || (c.mob != 0 && c.mob == h.mount) { return false }
+    }
+    true
+}
+
+pub fn Carriers.reserved(s: Carriers, p: Cell) -> bool {
+    for h in s.active {
+        if !animal(h.load.kind) && h.load.source == p { return true }
+    }
+    false
+}
+
+pub fn elapsed(start: u64, tick: u64) -> u64 {
+    if tick < start { return MAX_TICKS }
+    tick - start
+}
+
+// Distinct occupied slots, irrespective of stack sizes.
+// Empty slots carry no extra cost. One intricate item can weigh more than
+// several ordinary stacks. These bands are calibrated against real play,
+// using the current game's uncompressed payload as a proxy for complexity.
+pub fn container_weight(kind: u8, bytes: u64) -> f64 {
+    // At the same payload size a single chest reached the third band a
+    // little earlier than a barrel or shulker box.
+    if bytes >= 1910 { return -0.75 }
+    if bytes >= 1400 { return -0.60 }
+    if bytes >= 906 || (chest(kind) && bytes >= 896) { return -0.45 }
+    if bytes >= 398 { return -0.30 }
+    -0.15
+}
+
+pub fn Carriers.mob_reserved(s: Carriers, id: u64) -> bool {
+    if id == 0 { return false }
+    for h in s.active {
+        if h.load.mob == id || h.mount == id { return true }
+    }
+    false
+}

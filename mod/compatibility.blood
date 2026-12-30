@@ -1,0 +1,94 @@
+namespace carryon
+
+// A direct block write cannot obtain a synchronous cross-mod claim decision.
+// Nested mod teleports also skip the host's EntityTeleport dispatch in 0.3.26.
+// An operator can identify specific audited, non-protection handlers. Never
+// infer trust from mod order, a client packet or an earlier uncancelled event.
+priv const MAX_HANDLERS: u64 = 64
+priv const MAX_PACK: u32 = 256
+
+pub fn relevant_handler(is_mob: bool, hooks: u64, caps: u64) -> bool {
+    let vetoes = wire.HOOK_BLOCK_INTERACT | wire.HOOK_BLOCK_PLACE | wire.HOOK_BLOCK_BREAK | wire.HOOK_BLOCK_ATTACK
+    if is_mob { vetoes |= wire.HOOK_ENTITY_INTERACT }
+    // The public metadata omits the extended hook mask. Every subscriber
+    // to EntityTeleport needs WorldWrite, so include all of them.
+    (hooks & vetoes) != 0 || (is_mob && (caps & wire.ABI_CAP_WORLD_WRITE) != 0)
+}
+
+pub fn review_pins(text: str) -> Option<Vec<str>> {
+    let pins = Vec.new<str>()
+    if text.is_empty() { return .Some(move pins) }
+    if text.len() > 4096 || text.starts_with(",") || text.ends_with(",") { return .None }
+    for pin in text.split(",") {
+        if pins.len() >= MAX_HANDLERS || pin.is_empty() || pin.len() > 192 { return .None }
+        let fields = pin.split("@")
+        if fields.len() != 2 || !manifest.is_valid_mcfg_mod_id(fields[0]) || fields[0] == "carryon" { return .None }
+        let _ = try { semver.parse_version(fields[1])? } catch {
+            semver.SemverError.InvalidVersion | semver.SemverError.InvalidReq | semver.SemverError.Overflow
+            | semver.SemverError.NoSolution | semver.SemverError.Cycle | semver.SemverError.DuplicatePkg
+            | semver.SemverError.StepLimit => return .None,
+        }
+        for other in pins {
+            if other.split("@")[0] == fields[0] { return .None }
+        }
+        pins.push(pin.clone())
+    }
+    .Some(move pins)
+}
+
+pub fn reviewed_mod(id: str, version: str, pins: [str]) -> bool {
+    if pins.is_empty() || !manifest.is_valid_mcfg_mod_id(id) || version.is_empty() { return false }
+    let key = "${id}@${version}"
+    for pin in pins {
+        if pin == key { return true }
+    }
+    false
+}
+
+priv fn live_handler(r: manifest.CatalogRecord, is_mob: bool, reviewed: bool) -> bool needs { marrow.Core } {
+    if r.slot == manifest.CATALOG_NO_SLOT {
+        return !(r.kind is manifest.PkgKind.Mod) && r.hooks_mask == 0 && !reviewed
+    }
+    let status = manifest.CATALOG_FLAG_ENABLED | manifest.CATALOG_FLAG_QUARANTINED
+    if (r.flags & status) != manifest.CATALOG_FLAG_ENABLED || r.traps != 0 { return false }
+    let m = marrow.Core.mod_meta(r.slot)
+    if !m.enabled || m.slot != r.slot || m.traps != 0 { return false }
+    let id = [0u8; 64]
+    let n = marrow.Core.mod_id(r.slot, mut id)
+    if n <= 0 || n.to_u64() > id.len() || !std.bytes.eq(id[0..n.to_u64()], r.id) { return false }
+    reviewed || !relevant_handler(is_mob, r.hooks_mask | m.hooks_mask, r.caps_mask | m.caps_mask)
+}
+
+pub fn uncontested(is_mob: bool) -> bool needs { marrow.Core } {
+    let own = marrow.Core.self_mod_slot()
+    let n = marrow.Core.mod_count()
+    if n == 0 || n > MAX_PACK || own >= n { return false }
+    let .Some(pins) = review_pins(marrow.Core.cfg_get_str("carryon.reviewed_handlers", "")) else { return false }
+    if n == 1 { return own == 0 && pins.is_empty() }
+    let header = [0u8; 12]
+    let needed = marrow.Core.mod_catalog(mut header)
+    if needed < 12 || needed > 262144 { return false }
+    let buf = Vec.filled<u8>(needed.to_u64(), 0)
+    if marrow.Core.mod_catalog(mut buf.view_of_mut()) != needed { return false }
+    let .Ok(mods) = manifest.decode_mod_catalog_v1(buf.view_of()) else { return false }
+    if mods.len() != n.to_u64() { return false }
+    let seen = [false; 256]
+    let matched = 0u64
+    let ids = Map.new<str, bool>()
+    for r in mods {
+        if r.id.is_empty() || ids.contains(r.id) { return false }
+        ids.insert(r.id.clone(), true)
+        if r.slot != manifest.CATALOG_NO_SLOT {
+            if r.slot >= n || seen[r.slot.to_u64()] { return false }
+            seen[r.slot.to_u64()] = true
+        }
+        if r.slot == own {
+            if r.id != "carryon" { return false }
+            continue
+        }
+        let known = reviewed_mod(r.id, r.version, pins.view_of())
+        if !live_handler(r, is_mob, known) { return false }
+        if known { matched += 1 }
+    }
+    seen[own.to_u64()] && matched == pins.len()
+}

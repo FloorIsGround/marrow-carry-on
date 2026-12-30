@@ -1,0 +1,16 @@
+namespace carrytest_rebind
+
+// Disposable job only. No call to keybind_save. The write service expects
+// the SDL keyboard scancode for H, unlike manifest defaults (GLFW).
+pub const SDL_H: i32 = 11
+
+pub fn on_client_tick() needs { marrow.Input, marrow.InputWrite, marrow.Core } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) != 0
+        || marrow.Input.keybinds_revision() == 0 { return }
+    if marrow.InputWrite.keybind_set(prim.id_hash_full("carryon:carry"), marrow.KEY_TYPE_KEYBOARD, SDL_H, 0) {
+        marrow.Core.log(.Info, "CARRY_TEST_REBIND_H")
+        if marrow.state_claim_client<u32>(|| -> u32 { 1 }) is .Some(lease) {
+            marrow.state_release<u32>(move lease)
+        }
+    }
+}

@@ -1,0 +1,9 @@
+namespace carrytest_camera
+
+// The ordinary "hide GUI" toggle also hides the carried item in first person.
+// Hide the HUD only, leaving the unmodified game, hand and world draws intact.
+pub fn on_frame_begin() needs { marrow.Ui, marrow.Gpu } {
+    let _ = marrow.Ui.set_hud_suppress(marrow.HUD_SUPPRESS_ALL_VANILLA)
+    let _ = marrow.Ui.set_toast_suppress(marrow.TOAST_SUPPRESS_VALID_MASK)
+    let _ = marrow.Gpu.set_block_outline_hidden(true)
+}

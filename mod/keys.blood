@@ -1,0 +1,75 @@
+namespace carryon
+
+// A key transition carries exactly one bit of intent. There is no message
+// that can choose a target, a position, an actor or a game-side operation.
+pub const KEY_LIFETIME: u64 = 80
+
+@derive(Copy)
+pub struct Press {
+    pub player: u32
+    pub tick: u64
+}
+
+pub fn key_channel() -> u64 { prim.id_hash_full("carryon:modifier") }
+pub fn carry_key() -> u64 { prim.id_hash_full("carryon:carry") }
+
+pub fn pressed(st: Carriers, pid: u32) -> bool {
+    for k in st.keys {
+        if k.player == pid && elapsed(k.tick, st.clock) < KEY_LIFETIME { return true }
+    }
+    false
+}
+
+pub fn key_event(mut st: Carriers, pid: u32, data: [u8]) {
+    if pid == 0 || data.len() != 2 || data[0] != PROTOCOL || data[1] > 1 { return }
+    for i in 0u64..st.keys.len() {
+        if st.keys[i].player != pid { continue }
+        if data[1] == 1 {
+            st.keys[i].tick = st.clock
+        } else {
+            let _ = try { st.keys.swap_remove(i)? } catch { std.NotFound { .. } => return }
+        }
+        return
+    }
+    if data[1] == 1 && st.keys.len() < 256 {
+        st.keys.push(Press { player: pid, tick: st.clock })
+    }
+}
+
+pub fn expire_keys(mut st: Carriers) {
+    let i = st.keys.len()
+    while i > 0 {
+        i -= 1
+        if elapsed(st.keys[i].tick, st.clock) >= KEY_LIFETIME {
+            let _ = try { st.keys.swap_remove(i)? } catch { std.NotFound { .. } => return }
+        }
+    }
+}
+
+pub fn on_net_c2s() needs { marrow.Core, marrow.Net } {
+    let data = [0u8; 2]
+    for _ in 0u32..64u32 {
+        let .Some((pid, n)) = marrow.Net.recv(key_channel(), mut data) else { break }
+        if n != 2 || pid == 0 || data[0] != PROTOCOL || data[1] > 1 { continue }
+        let .Some(l) = marrow.state_claim_server<Carriers>(carriers) else { continue }
+        key_event(mut l.value, pid, data)
+        marrow.state_release<Carriers>(move l)
+    }
+}
+
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.WorldRead, marrow.Net } {
+    let down = marrow.Input.keybind_down(carry_key())
+    if !down && marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0 { return }
+    let .Some(l) = marrow.state_claim_client<Views>(views) else { return }
+    defer marrow.state_release<Views>(move l)
+    sync_level(mut l.value, marrow.WorldRead.world_identity())
+    if l.value.held == down {
+        if !down { return }
+        l.value.renew += 1
+        if l.value.renew < 40 { return }
+    }
+    if marrow.Net.send_server(key_channel(), [PROTOCOL, if down { 1u8 } else { 0u8 }]) {
+        l.value.held = down
+        l.value.renew = 0
+    }
+}

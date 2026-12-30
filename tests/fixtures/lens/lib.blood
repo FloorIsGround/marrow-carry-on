@@ -1,0 +1,33 @@
+namespace carrytest_lens
+
+// Disposable test client. Change in-memory slider positions only. The live
+// renderer independently reports which field of view actually took effect.
+pub fn on_client_tick() needs { marrow.Input, marrow.Ui, marrow.InputWrite, marrow.Core } {
+    let wide = marrow.Input.key_just_pressed(marrow.KEY_U)
+    let medium = marrow.Input.key_just_pressed(marrow.KEY_K)
+    let normal = marrow.Input.key_just_pressed(marrow.KEY_J)
+    if !wide && !medium && !normal { return }
+    let text = [0u8; 128]
+    let pos = if wide { 1.0f64 } else if medium { 0.75f64 } else { 0.5f64 }
+    let _ = marrow.Ui.client_option("fov", .Some(pos), mut text)
+    let side = if wide { 0.0f64 } else { 1.0f64 }
+    if marrow.Ui.client_option("mainHand", .Some(side), mut text) is .Some(choice) && choice.text_len <= text.len().to_u32() {
+        let label = try { std.text.from_utf8_slice(text[0..choice.text_len.to_u64()])? } catch { std.Malformed { .. } => return }
+        marrow.Core.log(.Info, label)
+    }
+}
+
+pub fn on_frame_begin() needs { marrow.Ui, marrow.Gpu, marrow.Core } {
+    let _ = marrow.Ui.set_hud_suppress(marrow.HUD_SUPPRESS_ALL_VANILLA)
+    let _ = marrow.Ui.set_toast_suppress(marrow.TOAST_SUPPRESS_VALID_MASK)
+    let _ = marrow.Gpu.set_block_outline_hidden(true)
+    let fov = marrow.Gpu.camera_state().option_fov_deg.to_u32()
+    if fov != 70 && fov != 90 && fov != 110 { return }
+    if marrow.state_claim_client<u32>(|| -> u32 { 0 }) is .Some(lease) {
+        if lease.value != fov {
+            lease.value = fov
+            marrow.Core.log(.Info, "CARRY_TEST_FOV_${fov}")
+        }
+        marrow.state_release<u32>(move lease)
+    }
+}

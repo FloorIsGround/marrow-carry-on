@@ -1,0 +1,90 @@
+namespace carryon
+
+test "review entries are exact and reject ambiguous lists" {
+    let .Some(pins) = review_pins("counter@1.2.3,client-tools@0.1.0-rc.5+local") else {
+        assert false
+        return
+    }
+    assert reviewed_mod("counter", "1.2.3", pins.view_of())
+    assert reviewed_mod("client-tools", "0.1.0-rc.5+local", pins.view_of())
+    assert !reviewed_mod("counter", "1.2.4", pins.view_of())
+    assert !reviewed_mod("client-tools", "0.1.0-rc.5", pins.view_of())
+    assert !reviewed_mod("counter-extra", "1.2.3", pins.view_of())
+    assert !reviewed_mod("counter", "1.2.3", [])
+    for invalid in ["*", "some@*", "*@1.2.3", "counter", "counter@", "counter@^1.0.0",
+        "Bad@1.0.0", "counter@1.2", "a@b@1.2.3", "a@1.2.3,a@1.2.4", "a@1.2.3,a@1.2.3",
+        ",a@1.2.3", "a@1.2.3,", "a@1.2.3,,b@1.2.3", "a@1.2.3, b@1.2.3", "carryon@0.1.0"] {
+        assert review_pins(invalid) is .None
+    }
+}
+
+priv const MISSING_META: u32 = 1
+priv const WRONG_ID: u32 = 2
+priv const DISABLED: u32 = 4
+priv const QUARANTINED: u32 = 8
+priv const TRAPPED: u32 = 16
+priv const EXTRA_MOD: u32 = 32
+priv const DUPLICATE_SLOT: u32 = 64
+priv const TRUNCATED: u32 = 128
+
+priv layer Companions(mask: u32, config: str): marrow.Core needs { marrow.Core } {
+    fn self_mod_slot() -> u32 { 0 }
+    fn cfg_get_str(key: str, fallback: str) -> str {
+        if key == "carryon.reviewed_handlers" { config.clone() } else { fallback.clone() }
+    }
+    fn mod_count() -> u32 { if (mask & EXTRA_MOD) != 0 { 3 } else { 2 } }
+    fn mod_meta(slot: u32) -> marrow.ModInfo {
+        marrow.ModInfo {
+            slot, caps_mask: wire.ABI_CAP_WORLD_WRITE, hooks_mask: wire.HOOK_BLOCK_PLACE,
+            traps: mask & TRAPPED, enabled: (mask & DISABLED) == 0, last_us: 0,
+        }
+    }
+    fn mod_id(slot: u32, mut out: [u8]) -> i64 {
+        if (mask & WRONG_ID) != 0 { return marrow.copy_probe_bytes("other", mut out) }
+        let id = if slot == 2 { "other" } else { "counter" }
+        marrow.copy_probe_bytes(id, mut out)
+    }
+    fn mod_catalog(mut out: [u8]) -> i64 {
+        if (mask & MISSING_META) != 0 { return -1 }
+        let records = Vec.new<manifest.CatalogRecord>()
+        let me = manifest.catalog_record_minimal("carryon", "", "0.1.0")
+        me.slot = 0
+        records.push(move me)
+        let counter = manifest.catalog_record_minimal("counter", "", "0.1.0")
+        counter.slot = if (mask & DUPLICATE_SLOT) != 0 { 0 } else { 1 }
+        if (mask & QUARANTINED) != 0 { counter.flags |= manifest.CATALOG_FLAG_QUARANTINED }
+        records.push(move counter)
+        if (mask & EXTRA_MOD) != 0 {
+            let extra = manifest.catalog_record_minimal("other", "", "1.0.0")
+            extra.slot = 2
+            records.push(move extra)
+        }
+        let bytes = manifest.encode_mod_catalog_v1(records.view_of())
+        let n = if (mask & TRUNCATED) != 0 { bytes.len() - 1 } else { bytes.len() }
+        marrow.copy_probe_bytes(bytes.view_of()[0..n], mut out)
+    }
+    ..
+}
+
+test "an operator pin never grants access to another handler or a disabled slot" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        for i in 0u32..256u32 {
+            provide { Companions(i, "counter@0.1.0") } {
+                assert uncontested(false) == (i == 0)
+                assert uncontested(true) == (i == 0)
+            }
+        }
+        for bad in ["", "counter@0.0.1", "other@0.1.0", "counter@*", "counter@0.1.0,other@1.0.0"] {
+            provide { Companions(0, bad) } {
+                assert !uncontested(false)
+                assert !uncontested(true)
+            }
+        }
+        provide { Companions(EXTRA_MOD, "counter@0.1.0,other@1.0.0") } {
+            assert uncontested(false)
+            assert uncontested(true)
+        }
+    }
+}

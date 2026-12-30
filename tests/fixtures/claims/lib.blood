@@ -1,0 +1,16 @@
+namespace carrytest_claims
+
+pub fn on_block_place() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_VETO_PLACE")
+    marrow.Core.cancel_event()
+}
+
+pub fn on_block_break() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_VETO_BREAK")
+    marrow.Core.cancel_event()
+}
+
+pub fn on_entity_interact() needs { marrow.Core } {
+    marrow.Core.log(.Info, "CARRY_TEST_VETO_ENTITY")
+    marrow.Core.cancel_event()
+}
