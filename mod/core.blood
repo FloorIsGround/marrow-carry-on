@@ -209,6 +209,7 @@ pub struct Hold {
     pub discontinuities: u64
     pub slot: u32
     pub slot_count: u32 = 0
+    pub has_be: bool = true
     pub mob_height: f64 = 1.8
     // The .26 mount call is queued. Lock both live handles while the server
     // drains that command, with no speculative second teleport or spawn.

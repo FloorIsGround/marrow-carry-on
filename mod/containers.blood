@@ -2,31 +2,36 @@ namespace carryon
 
 // Only a bounded synchronous server call ever holds the bytes. Neither the
 // persistent mod state nor the network contains a second inventory.
-pub const NBT_LIMIT: u64 = 32768
-pub const MAX_SLOTS: u32 = 54
+pub const NBT_LIMIT: u64 = 131072
+pub const MAX_SLOTS: u32 = 256
 pub const WRITE_FLAGS: u32 = marrow.SET_BLOCK_UPDATE_CLIENTS | marrow.SET_BLOCK_KNOWN_SHAPE
     | marrow.SET_BLOCK_SUPPRESS_DROPS | marrow.SET_BLOCK_SKIP_BE_SIDEEFFECTS | marrow.SET_BLOCK_SKIP_ON_PLACE
+
+pub fn pickup_all_blocks_enabled() -> bool needs { marrow.Core } {
+    let v = marrow.Core.cfg_get_str("carryon.pickup_all_blocks", "")
+    v == "true" || v == "1"
+}
+
+pub fn multi_block_part(id: u32) -> bool needs { marrow.WorldRead } {
+    property(id, "half", "upper")
+        || property(id, "half", "lower")
+        || property(id, "part", "head")
+        || property(id, "part", "foot")
+}
 
 pub fn plain_state(kind: u8, id: u32) -> bool needs { marrow.WorldRead } {
     if !container(kind) || id == 0 { return false }
     let .Some(meta) = marrow.WorldRead.block_meta(id) else { return false }
-    if meta.fluid_hash != 0 { return false }
+    if meta.fluid_hash != 0 || property(id, "waterlogged", "true") || multi_block_part(id) { return false }
     if kind == GENERIC_CONTAINER {
-        return !property(id, "waterlogged", "true")
-            && !property(id, "type", "left")
-            && !property(id, "type", "right")
-            && !property(id, "open", "true")
-            && !property(id, "lit", "true")
+        return !property(id, "open", "true")
     }
     if meta.block_hash != known_target_hash(kind) { return false }
     if chest(kind) {
-        return property(id, "type", "single") && property(id, "waterlogged", "false")
+        return property(id, "type", "single") || property(id, "type", "left") || property(id, "type", "right")
     }
     if kind == BARREL { return property(id, "open", "false") }
-    if kind == DISPENSER || kind == DROPPER { return property(id, "triggered", "false") }
-    if kind == HOPPER { return property(id, "enabled", "true") }
-    if kind >= SHULKER_BOX && kind <= BLACK_SHULKER_BOX { return true }
-    property(id, "lit", "false")
+    true
 }
 
 pub fn property(id: u32, key: str, value: str) -> bool needs { marrow.WorldRead } {
@@ -34,6 +39,27 @@ pub fn property(id: u32, key: str, value: str) -> bool needs { marrow.WorldRead 
     let n = marrow.WorldRead.block_state_prop(id, key, mut scratch)
     n > 0 && n.to_u64() == value.len() && n.to_u64() <= scratch.len()
         && std.bytes.eq(scratch[0..n.to_u64()], value)
+}
+
+// Resolves the adjacent partner half of a vanilla double chest (left/right).
+// Vanilla ChestBlock.getConnectedDirection: LEFT -> facing.getClockWise(), RIGHT -> facing.getCounterClockWise().
+pub fn double_chest_partner(p: Cell, id: u32) -> Option<(Cell, str)> needs { marrow.WorldRead } {
+    let is_left = property(id, "type", "left")
+    let is_right = !is_left && property(id, "type", "right")
+    if !is_left && !is_right { return .None }
+    let face: u8 = if property(id, "facing", "north") {
+        if is_left { prim.FACE_EAST } else { prim.FACE_WEST }
+    } else if property(id, "facing", "south") {
+        if is_left { prim.FACE_WEST } else { prim.FACE_EAST }
+    } else if property(id, "facing", "east") {
+        if is_left { prim.FACE_SOUTH } else { prim.FACE_NORTH }
+    } else if property(id, "facing", "west") {
+        if is_left { prim.FACE_NORTH } else { prim.FACE_SOUTH }
+    } else {
+        return .None
+    }
+    let .Some(partner) = p.offset(face) else { return .None }
+    .Some((partner, if is_left { "right" } else { "left" }))
 }
 
 // Block locked containers so Adventure-mode locks cannot be bypassed, while
@@ -46,9 +72,12 @@ priv fn guarded_nbt(doc: nbt.NbtDoc, root: u32) -> bool {
     false
 }
 
+// Validates container/block-entity NBT. When `size > 0`, validates `Items` slot
+// indices against `0..size` and returns the occupied item count; when `size == 0`
+// (non-inventory BlockEntity), validates NBT integrity and returns `.Some(0)`.
 pub fn payload_slots_n(kind: u8, size: u32, data: [u8]) -> Option<u32> {
-    if !container(kind) || size == 0 || size > MAX_SLOTS || data.len() < 4 || data.len() > NBT_LIMIT { return .None }
-    let doc = try { nbt.decode_nbt(data, 32, 4096)? } catch {
+    if !container(kind) || size > MAX_SLOTS || data.len() < 4 || data.len() > NBT_LIMIT { return .None }
+    let doc = try { nbt.decode_nbt(data, 32, 8192)? } catch {
         nbt.NbtError.Truncated | nbt.NbtError.UnknownTag | nbt.NbtError.MaxDepth | nbt.NbtError.MaxNodes
         | nbt.NbtError.BadCompression | nbt.NbtError.BadChecksum | nbt.NbtError.BadUtf8
         | nbt.NbtError.BadSnbt | nbt.NbtError.BadRegion | nbt.NbtError.InvalidRoot => return .None,
@@ -61,27 +90,18 @@ pub fn payload_slots_n(kind: u8, size: u32, data: [u8]) -> Option<u32> {
     if doc.get_field(root, "components") is .Some(components) {
         if doc.tag_of(components) != nbt.TAG_COMPOUND || guarded_nbt(doc, components) { return .None }
     }
-    if kind == HOPPER {
-        for key in ["TransferCooldown", "transfer_cooldown"] {
-            if doc.get_field(root, key) is .Some(node) && (doc.as_i64(node) ?? 1) > 0 { return .None }
-        }
-    }
-    if kind >= FURNACE && kind <= BLAST_FURNACE {
-        for key in ["BurnTime", "CookTime", "lit_time_remaining", "cooking_time_spent"] {
-            if doc.get_field(root, key) is .Some(node) && doc.as_i64(node) != .Some(0) { return .None }
-        }
-    }
+    if size == 0 { return .Some(0) }
     let .Some(items) = doc.get_field(root, "Items") else { return .Some(0) }
     if doc.tag_of(items) != nbt.TAG_LIST { return .None }
     let n = doc.list_len(items)
     if n > size { return .None }
-    let slots = 0u64
+    let seen = [false; 256]
     for i in 0u32..n {
         let .Some(item) = doc.list_at(items, i) else { return .None }
         let .Some(slot) = doc.get_field(item, "Slot") else { return .None }
         let .Some(j) = doc.as_i64(slot) else { return .None }
-        if j < 0 || j >= size.to_i64() || (slots & (1u64 << j.to_u64())) != 0 { return .None }
-        slots |= 1u64 << j.to_u64()
+        if j < 0 || j >= size.to_i64() || seen[j.to_u64()] { return .None }
+        seen[j.to_u64()] = true
         let .Some(id) = doc.get_field(item, "id") else { return .None }
         let .Some(name) = doc.as_str_bytes(id) else { return .None }
         if name.len() == 0 || std.bytes.eq(name, "minecraft:air") { return .None }
@@ -123,29 +143,32 @@ pub fn block_fingerprint(data: [u8]) -> (u64, u64) {
 pub enum ContainerDeny {
     None,
     NotContainer,
-    DoubleChest,
     Locked,
     InUse,
     InvalidState,
 }
 
-// Read the host's live container identity before serialization. In particular,
-// a viewer (including a remotely opened menu) must not retain a slot reference.
+// Read the host's live container identity when present. Double chests are
+// permitted (picking up one half splits the double chest cleanly without
+// dropping items); non-inventory BlockEntities return `.Some(0)` slots.
 pub fn inspect_container_ready(c: Cargo) -> (Option<u32>, ContainerDeny) needs { marrow.WorldRead } {
     let p = c.source
     let loot = [0u8; 1]
     let .Some(info) = marrow.WorldRead.container_info(p.dim, p.x, p.y, p.z, c.player, mut loot) else {
         return (.None, .NotContainer)
     }
-    if (info.flags & marrow.CONTAINER_FLAG_IS_DOUBLE) != 0 { return (.None, .DoubleChest) }
     if (info.flags & marrow.CONTAINER_FLAG_LOCKED) != 0 { return (.None, .Locked) }
     if (info.flags & marrow.CONTAINER_FLAG_IN_USE) != 0 { return (.None, .InUse) }
     if (info.flags & marrow.CONTAINER_FLAG_CAN_OPEN) == 0 { return (.None, .Locked) }
-    if c.kind == GENERIC_CONTAINER {
-        if info.slot_count == 0 || info.slot_count > MAX_SLOTS { return (.None, .InvalidState) }
-        return (.Some(info.slot_count), .None)
+    // For a double chest, container_info reports 54 (combined) while each half's
+    // individual ChestBlockEntity holds 27 slots.
+    if chest(c.kind) && (info.flags & marrow.CONTAINER_FLAG_IS_DOUBLE) != 0 {
+        return (.Some(27), .None)
     }
-    if info.slot_count != capacity(c.kind) { return (.None, .InvalidState) }
+    if info.slot_count > MAX_SLOTS { return (.Some(0), .None) }
+    if c.kind != GENERIC_CONTAINER && info.slot_count != capacity(c.kind) {
+        return (.None, .InvalidState)
+    }
     (.Some(info.slot_count), .None)
 }
 
@@ -164,9 +187,10 @@ pub fn capacity(kind: u8) -> u32 {
 }
 
 // Byte equality checks all serialized fields. Also compare each live stack
-// directly, including its interned component set. This catches a codec
-// omitting a live stack from both snapshots.
+// directly, including its interned component set, when the container exposes
+// slots via container_slot_get.
 priv fn same_stacks(src: Cell, dst: Cell, slot_count: u32, occupied: u32) -> bool needs { marrow.WorldRead } {
+    if slot_count == 0 { return true }
     let seen = 0u32
     for i in 0u32..slot_count {
         let a = marrow.WorldRead.container_slot_get(src.dim, src.x, src.y, src.z, i.to_u16())
@@ -177,28 +201,52 @@ priv fn same_stacks(src: Cell, dst: Cell, slot_count: u32, occupied: u32) -> boo
     seen == occupied
 }
 
-pub fn eligible_container_checked(c: Cargo, mut data: [u8]) -> (Option<(u64, u32)>, ContainerDeny) needs { marrow.WorldRead } {
+pub fn eligible_block_checked(c: Cargo, allow_plain: bool, mut data: [u8]) -> (Option<(u64, u32, bool)>, ContainerDeny)
+    needs { marrow.WorldRead } {
     let p = c.source
     if !c.valid() || animal(c.kind) || mirrored(c.player, p) != .Some(c.state) {
         return (.None, .InvalidState)
     }
     if !plain_state(c.kind, c.state) {
-        if chest(c.kind) && !property(c.state, "type", "single") {
-            return (.None, .DoubleChest)
-        }
         return (.None, .InvalidState)
     }
-    let (ready, deny) = inspect_container_ready(c)
-    let .Some(slot_count) = ready else { return (.None, deny) }
     let .Some(info) = marrow.WorldRead.block_destroy_info(c.player, p.dim, p.x, p.y, p.z) else {
         return (.None, .InvalidState)
     }
     if info.nonpositive || info.restricted || info.state_id != c.state { return (.None, .InvalidState) }
+
+    let facts = [marrow.block_facts_empty(); 1]
+    if marrow.WorldRead.block_facts([c.state], mut facts) != 1 { return (.None, .InvalidState) }
+    let f = facts[0].flags
+    if (f & marrow.BLOCK_KNOWN) == 0 || (f & (marrow.BLOCK_AIR | marrow.BLOCK_FLUID_ANY | marrow.BLOCK_REPLACEABLE)) != 0 {
+        return (.None, .InvalidState)
+    }
+    let is_be = (f & marrow.BLOCK_ENTITY) != 0
+    if !is_be {
+        if !allow_plain { return (.None, .NotContainer) }
+        return (.Some((0, 0, false)), .None)
+    }
+
+    // Block entity: check container_info if available, otherwise accept any
+    // non-locked single-block BlockEntity (beehive, jukebox, chiseled bookshelf,
+    // decorated pot, modded machines/containers, etc.).
+    let (ready, deny) = inspect_container_ready(c)
+    let slot_count = match ready {
+        .Some(sc) => sc,
+        .None => match deny {
+            .NotContainer => {
+                // Known vanilla inventory containers must expose container_info.
+                if c.kind != GENERIC_CONTAINER { return (.None, .InvalidState) }
+                0u32
+            },
+            .Locked | .InUse | .InvalidState | .None => return (.None, deny),
+        },
+    }
     let n = read_payload(p, mut data)
     if n == 0 || payload_slots_n(c.kind, slot_count, data[0..n]) is .None {
         return (.None, .InvalidState)
     }
-    (.Some((n, slot_count)), .None)
+    (.Some((n, slot_count, true)), .None)
 }
 
 pub fn set_at(p: Cell, state: u32) -> bool needs { marrow.WorldWrite } {
@@ -235,9 +283,40 @@ priv fn discard_staging(c: Cargo, p: Cell, placed_state: u32, blank: [u8], mut c
     }
 }
 
+priv fn split_partner_chest(pid: u32, src: Cell, src_state: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some((partner, expected_type)) = double_chest_partner(src, src_state) else { return }
+    let .Some(p_state) = live(pid, partner) else { return }
+    if p_state == 0 { return }
+    let .Some(sm) = marrow.WorldRead.block_meta(src_state) else { return }
+    let .Some(pm) = marrow.WorldRead.block_meta(p_state) else { return }
+    if sm.block_hash != pm.block_hash || !property(p_state, "type", expected_type) { return }
+    let .Some(single) = marrow.WorldRead.block_state_with(p_state, "type", "single") else { return }
+    // WRITE_FLAGS preserves the partner chest's BlockEntity and all 27 items intact.
+    let _ = set_at(partner, single)
+}
+
+// Plain-block move (no BlockEntity) used when `pickup_all_blocks = true`.
+pub fn commit_plain_block(c: Cargo, dst: Cell, next: u32) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let src = c.source
+    if !c.valid() || animal(c.kind) || src == dst || src.dim != dst.dim || !dst.valid() || next == 0
+        || !loaded(src) || !loaded(dst)
+        || live(c.player, src) != .Some(c.state) || live(c.player, dst) != .Some(0) { return false }
+    if !set_at(dst, next) || live(c.player, dst) != .Some(next) {
+        let _ = set_at(dst, 0)
+        return false
+    }
+    if set_at(src, 0) && live(c.player, src) == .Some(0) {
+        return true
+    }
+    let _ = set_at(dst, 0)
+    false
+}
+
 // Revalidate at the last possible moment, install an empty shell, verify the
-// complete payload at both ends, then retire the original. Works across any
-// loaded chunks in the same dimension.
+// complete payload at both ends, then retire the original (splitting any
+// double-chest partner cleanly into a single chest). Works across any loaded
+// chunks in the same dimension.
 pub fn commit_container_n(c: Cargo, dst: Cell, next: u32, slot_count: u32, data: [u8], mut check: [u8]) -> bool
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let src = c.source
@@ -247,6 +326,9 @@ pub fn commit_container_n(c: Cargo, dst: Cell, next: u32, slot_count: u32, data:
         || live(c.player, src) != .Some(c.state) || live(c.player, dst) != .Some(0)
         || !equals_payload(src, data, mut check) { return false }
     let .Some(count) = payload_slots_n(c.kind, slot_count, data) else { return false }
+    // Verify individual slots only for non-double chests / containers whose
+    // container_slot_get indices match their own BlockEntity's slots directly.
+    let is_double_half = chest(c.kind) && (property(c.state, "type", "left") || property(c.state, "type", "right"))
     let initial = [0u8; 512]
     let placed = set_at(dst, next)
     let shell = live(c.player, dst)
@@ -261,18 +343,23 @@ pub fn commit_container_n(c: Cargo, dst: Cell, next: u32, slot_count: u32, data:
     }
     let applied = marrow.WorldWrite.set_block_entity_nbt(dst.dim, dst.x, dst.y, dst.z,
         marrow.BE_NBT_INCLUDE_COMPONENTS, data)
+    let stacks_ok = is_double_half || same_stacks(src, dst, slot_count, count)
     if applied && equals_payload(dst, data, mut check) && live(c.player, dst) == .Some(next)
         && live(c.player, src) == .Some(c.state) && equals_payload(src, data, mut check)
-        && same_stacks(src, dst, slot_count, count) {
+        && stacks_ok {
         let ack = set_at(src, 0)
         let after = live(c.player, src)
-        if after == .Some(0) { return true }
+        if after == .Some(0) {
+            if is_double_half { split_partner_chest(c.player, src, c.state) }
+            return true
+        }
         // A lost or premature success acknowledgement must not erase the
         // sole verified copy. Check the original again before undoing.
         if !equals_payload(src, data, mut check) {
             if !ack || after is .Some(_) {
                 marrow.Core.log(.Error, "Could not confirm source retirement. Inspect the affected chunk.")
             }
+            if is_double_half { split_partner_chest(c.player, src, c.state) }
             return true
         }
     }
@@ -292,21 +379,40 @@ pub enum Placement {
     Moved,
 }
 
-pub fn place_container(h: Hold, dst: Cell, face: u8) -> Placement
+pub fn place_container_ex(h: Hold, dst: Cell, face: u8, on_death: bool) -> Placement
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let c = h.load
     let pid = c.player
     let .Some(src_meta) = marrow.WorldRead.block_meta(c.state) else { return .Changed }
+    let except = if on_death { marrow.player_entity(pid).bits } else { 0u64 }
     if c.source.dim != dst.dim || c.source == dst || !loaded(c.source) || !loaded(dst)
         || !uncontested(false) || !allowed_target_hash(src_meta.block_hash, false)
-        || mirrored(pid, dst) != .Some(0) || !free_volume(dst, 0.999, 0) { return .Blocked }
-    let .Some(next) = marrow.WorldRead.block_placement_state(pid, dst.dim, dst.x, dst.y, dst.z, face,
-        0.5, 0.5, 0.5, c.target_hash) else { return .Blocked }
+        || mirrored(pid, dst) != .Some(0) || !free_volume(dst, 0.999, except) { return .Blocked }
+    let next = match marrow.WorldRead.block_placement_state(pid, dst.dim, dst.x, dst.y, dst.z, face,
+        0.5, 0.5, 0.5, c.target_hash) {
+        .Some(st) => st,
+        .None => if !h.has_be || on_death { c.state } else { return .Blocked },
+    }
     // Keep chests single when setting down beside another chest so we never
     // accidentally mutate a neighboring chest into a double chest.
     if chest(c.kind) && !property(next, "type", "single") {
         let .Some(single) = marrow.WorldRead.block_state_with(next, "type", "single") else { return .Blocked }
         next = single
+    }
+    // Preserve lit/active visual property on furnaces when moving a burning furnace.
+    if !h.has_be {
+        let required = marrow.BLOCK_CHECK_IN_BOUNDS | marrow.BLOCK_CHECK_LOADED | marrow.BLOCK_CHECK_CAN_SURVIVE
+        if !plain_state(c.kind, next)
+            || (marrow.WorldRead.block_can_survive(dst.dim, dst.x, dst.y, dst.z, next) & required) != required {
+            return .Blocked
+        }
+        if live(pid, c.source) != .Some(c.state) { return .Changed }
+        return if commit_plain_block(c, dst, next) { .Moved } else { .Changed }
+    }
+    if c.kind >= FURNACE && c.kind <= BLAST_FURNACE && property(c.state, "lit", "true") {
+        if marrow.WorldRead.block_state_with(next, "lit", "true") is .Some(lit_state) {
+            next = lit_state
+        }
     }
     let required = marrow.BLOCK_CHECK_IN_BOUNDS | marrow.BLOCK_CHECK_LOADED | marrow.BLOCK_CHECK_CAN_SURVIVE
     if !plain_state(c.kind, next)
@@ -314,9 +420,14 @@ pub fn place_container(h: Hold, dst: Cell, face: u8) -> Placement
         return .Blocked
     }
     let data = Vec.filled<u8>(NBT_LIMIT, 0)
-    let (elig, _) = eligible_container_checked(c, mut data.view_of_mut())
-    let .Some((n, slot_count)) = elig else { return .Changed }
+    let (elig, _) = eligible_block_checked(c, false, mut data.view_of_mut())
+    let .Some((n, slot_count, _)) = elig else { return .Changed }
     if block_fingerprint(data.view_of()[0..n]) != h.identity { return .Changed }
     let check = Vec.filled<u8>(NBT_LIMIT, 0)
     if commit_container_n(c, dst, next, slot_count, data.view_of()[0..n], mut check.view_of_mut()) { .Moved } else { .Changed }
+}
+
+pub fn place_container(h: Hold, dst: Cell, face: u8) -> Placement
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    place_container_ex(h, dst, face, false)
 }

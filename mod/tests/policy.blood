@@ -24,10 +24,12 @@ test "authority rejects malformed or locked container data while permitting unop
     // Unopened village/dungeon loot table chests are permitted and keep their LootTable intact.
     let loot_chest = nbt.encode_nbt(nbt.parse_snbt("{LootTable:'minecraft:chests/village/village_plains_house',LootTableSeed:12345L}")?)
     assert payload_slots(CHEST, loot_chest.view_of()) == .Some(0)
-    // Generic modded containers up to 54 slots are supported.
-    let big = nbt.encode_nbt(nbt.parse_snbt("{Items:[{Slot:53b,id:'minecraft:emerald',count:1}]}")?)
-    assert payload_slots_n(GENERIC_CONTAINER, 54, big.view_of()) == .Some(1)
+    // Generic modded containers up to 256 slots and non-inventory BlockEntities (0 slots) are supported.
+    let big = nbt.encode_nbt(nbt.parse_snbt("{Items:[{Slot:107b,id:'minecraft:emerald',count:1}]}")?)
+    assert payload_slots_n(GENERIC_CONTAINER, 108, big.view_of()) == .Some(1)
     assert payload_slots_n(GENERIC_CONTAINER, 27, big.view_of()) is .None
+    let custom_be = nbt.encode_nbt(nbt.parse_snbt("{energy:40000,custom_mode:2}")?)
+    assert payload_slots_n(GENERIC_CONTAINER, 0, custom_be.view_of()) == .Some(0)
 
     for n in 0u64..good.len() { assert payload_slots(CHEST, good.view_of()[0..n]) is .None }
     for text in ["{Items:'no'}", "{x:1}", "{id:'minecraft:chest'}", "{lock:{}}", "{Lock:'A'}",
@@ -38,10 +40,11 @@ test "authority rejects malformed or locked container data while permitting unop
         let raw = nbt.encode_nbt(nbt.parse_snbt(text)?)
         assert payload_slots(CHEST, raw.view_of()) is .None
     }
-    for text in ["{lit_time_remaining:3s}", "{cooking_time_spent:22s}", "{Items:[{Slot:3,id:'minecraft:coal'}]}"] {
-        let raw = nbt.encode_nbt(nbt.parse_snbt(text)?)
-        assert payload_slots(FURNACE, raw.view_of()) is .None
-    }
+    // Active/lit furnaces are now permitted (only out-of-range slot index is rejected).
+    let active_furnace = nbt.encode_nbt(nbt.parse_snbt("{lit_time_remaining:3s,cooking_time_spent:22s,Items:[{Slot:0,id:'minecraft:coal'}]}")?)
+    assert payload_slots(FURNACE, active_furnace.view_of()) == .Some(1)
+    let bad_furnace = nbt.encode_nbt(nbt.parse_snbt("{Items:[{Slot:3,id:'minecraft:coal'}]}")?)
+    assert payload_slots(FURNACE, bad_furnace.view_of()) is .None
     let empty = nbt.encode_nbt(nbt.parse_snbt("{}")?)
     assert payload_slots(CHEST, empty.view_of()) == .Some(0)
 }

@@ -23,7 +23,7 @@ priv fn remove_effects(c: Cargo) needs { marrow.WorldWrite } {
 }
 
 priv fn begin_hold(mut st: Carriers, c: Cargo, sample: marrow.PlayerMovementSample, identity: (u64, u64),
-                   speed: f64, slot_count: u32, mob_height: f64) -> bool
+                   speed: f64, slot_count: u32, has_be: bool, mob_height: f64) -> bool
     needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
     if !st.available(c) { return false }
     let pid = c.player
@@ -42,7 +42,7 @@ priv fn begin_hold(mut st: Carriers, c: Cargo, sample: marrow.PlayerMovementSamp
     }
     st.active.push(Hold {
         load: c, owner, identity, began: st.clock, discontinuities: sample.discontinuities, slot,
-        slot_count, mob_height,
+        slot_count, has_be, mob_height,
     })
     sound(c, c.source, true)
     broadcast(c)
@@ -128,18 +128,20 @@ priv fn take_container(mut st: Carriers, ev: marrow.EventContext, p: Cell) -> bo
     if target_hash == 0 { return false }
     let c = Cargo { player: pid, kind, source: p, state, mob: 0, baby: false, variant: 0, target_hash }
     if !st.available(c) { return false }
+    let allow_plain = pickup_all_blocks_enabled()
     let data = Vec.filled<u8>(NBT_LIMIT, 0)
-    let (elig, deny) = eligible_container_checked(c, mut data.view_of_mut())
-    let .Some((n, slot_count)) = elig else {
+    let (elig, deny) = eligible_block_checked(c, allow_plain, mut data.view_of_mut())
+    let .Some((n, slot_count, has_be)) = elig else {
         match deny {
-            .DoubleChest => notice(pid, "carryon.notice.double_chest"),
             .Locked => notice(pid, "carryon.notice.locked"),
             .InUse => notice(pid, "carryon.notice.in_use"),
             .None | .NotContainer | .InvalidState => {},
         }
         return false
     }
-    begin_hold(mut st, c, s, block_fingerprint(data.view_of()[0..n]), container_weight(kind, n), slot_count, 1.0)
+    let identity = if has_be { block_fingerprint(data.view_of()[0..n]) } else { (0u64, state.to_u64()) }
+    let speed = if has_be { container_weight(kind, n) } else { -0.15f64 }
+    begin_hold(mut st, c, s, identity, speed, slot_count, has_be, 1.0)
 }
 
 priv fn take_animal(mut st: Carriers, ev: marrow.EntityInteractEvent) -> bool
@@ -173,7 +175,7 @@ priv fn take_animal(mut st: Carriers, ev: marrow.EntityInteractEvent) -> bool
     let baby = (d.flags & marrow.ED_FLAG_BABY) != 0
     let mob_h = m.bb_max.y - m.bb_min.y
     let c = Cargo { player: pid, kind, source, state: 0, mob: id.bits, baby, variant, target_hash: ev.target_type_hash }
-    begin_hold(mut st, c, s, uuid, weight(kind, baby), 0, mob_h)
+    begin_hold(mut st, c, s, uuid, weight(kind, baby), 0, false, mob_h)
 }
 
 pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Data } {
@@ -283,6 +285,31 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     }
 }
 
+// On player death, attempt to set the carried block/container/animal safely on
+// solid ground at or beside the death spot. If no safe spot exists (e.g. lava,
+// void, or solid rock), cancel cleanly so the load remains intact at its source.
+priv fn try_set_down_at_death(st: Carriers, h: Hold, dim: i32, pos: marrow.Vec3d, yaw: f32) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let c = h.load
+    if dim != c.source.dim { return false }
+    let bx = std.f64.floor(pos.x).to_i32()
+    let by = std.f64.floor(pos.y).to_i32()
+    let bz = std.f64.floor(pos.z).to_i32()
+    let offsets: [(i32, i32, i32); 6] = [(0, 0, 0), (0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+    for off in offsets {
+        let dst = cell(dim, bx + off.0, by + off.1, bz + off.2)
+        if !dst.valid() || st.reserved(dst) { continue }
+        let .Some(ground) = dst.offset(prim.FACE_DOWN) else { continue }
+        if !solid_support(c.player, ground) { continue }
+        if animal(c.kind) {
+            if place_animal(h, dst, yaw) { return true }
+        } else if place_container_ex(h, dst, prim.FACE_UP, true) is .Moved {
+            return true
+        }
+    }
+    false
+}
+
 priv fn forget(pid: u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
     if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0 { return }
     if marrow.state_try_claim_server<Carriers>() is .Ready { lease } {
@@ -293,8 +320,21 @@ priv fn forget(pid: u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
     }
 }
 
-pub fn on_player_death(ev: marrow.PlayerDeathEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
-    forget(ev.player_id)
+pub fn on_player_death(ev: marrow.PlayerDeathEvent)
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Data } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0 { return }
+    if marrow.state_try_claim_server<Carriers>() is .Ready { lease } {
+        let st: marrow.StateLease<Carriers> = move lease
+        key_event(mut st.value, ev.player_id, [PROTOCOL, 0u8])
+        if st.value.find(ev.player_id) is .Some(i) {
+            let h = st.value.active[i]
+            if marrow.WorldRead.player_movement_sample(ev.player_id) is .Some(sample) {
+                let _ = try_set_down_at_death(st.value, h, sample.dim, sample.pos, sample.yaw)
+            }
+            end_hold(mut st.value, i)
+        }
+        marrow.state_release<Carriers>(move st)
+    }
 }
 
 pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {

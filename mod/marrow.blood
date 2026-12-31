@@ -1,8 +1,8 @@
 Mod {
     id: "carryon"
     name: "Carry On (Unofficial)"
-    version: "0.1.2"
-    description: "Carry containers, farm animals, pets, and small mobs with empty hands. Independent community port of Carry On 2.1.2.7."
+    version: "0.1.3"
+    description: "Carry containers (including splitting double chests), block entities, animals, pets, small mobs, and optionally any block with empty hands."
     license: "MIT"
     authors: ["FloorIsGround"]
     contributors: [
