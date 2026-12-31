@@ -1,17 +1,15 @@
 namespace carryon
 
-// A direct block write cannot obtain a synchronous cross-mod claim decision.
-// Nested mod teleports also skip the host's EntityTeleport dispatch in 0.3.26.
-// An operator can identify specific audited, non-protection handlers. Never
-// infer trust from mod order, a client packet or an earlier uncancelled event.
+// Optional strict companion-handler allowlist for servers running protection
+// mods. Disabled by default so Carry On works out of the box in modpacks;
+// operators can opt in via `carryon.require_reviewed_handlers = "true"` or by
+// pinning exact `id@version` handlers in `carryon.reviewed_handlers`.
 priv const MAX_HANDLERS: u64 = 64
 priv const MAX_PACK: u32 = 256
 
 pub fn relevant_handler(is_mob: bool, hooks: u64, caps: u64) -> bool {
     let vetoes = wire.HOOK_BLOCK_INTERACT | wire.HOOK_BLOCK_PLACE | wire.HOOK_BLOCK_BREAK | wire.HOOK_BLOCK_ATTACK
     if is_mob { vetoes |= wire.HOOK_ENTITY_INTERACT }
-    // The public metadata omits the extended hook mask. Every subscriber
-    // to EntityTeleport needs WorldWrite, so include all of them.
     (hooks & vetoes) != 0 || (is_mob && (caps & wire.ABI_CAP_WORLD_WRITE) != 0)
 }
 
@@ -59,7 +57,7 @@ priv fn live_handler(r: manifest.CatalogRecord, is_mob: bool, reviewed: bool) ->
     reviewed || !relevant_handler(is_mob, r.hooks_mask | m.hooks_mask, r.caps_mask | m.caps_mask)
 }
 
-pub fn uncontested(is_mob: bool) -> bool needs { marrow.Core } {
+pub fn strict_uncontested(is_mob: bool) -> bool needs { marrow.Core } {
     let own = marrow.Core.self_mod_slot()
     let n = marrow.Core.mod_count()
     if n == 0 || n > MAX_PACK || own >= n { return false }
@@ -91,4 +89,13 @@ pub fn uncontested(is_mob: bool) -> bool needs { marrow.Core } {
         if known { matched += 1 }
     }
     seen[own.to_u64()] && matched == pins.len()
+}
+
+pub fn uncontested(is_mob: bool) -> bool needs { marrow.Core } {
+    let require = marrow.Core.cfg_get_str("carryon.require_reviewed_handlers", "")
+    let configured = marrow.Core.cfg_get_str("carryon.reviewed_handlers", "")
+    if require == "true" || require == "1" || !configured.is_empty() {
+        return strict_uncontested(is_mob)
+    }
+    true
 }

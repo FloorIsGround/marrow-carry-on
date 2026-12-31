@@ -2,8 +2,8 @@ namespace carryon
 
 // Server to client only. Coordinates are needed to mask the reserved source.
 // Never send block-entity NBT, inventories, entity UUIDs or player identities.
-pub const WIRE_BYTES: u64 = 40
-pub const PROTOCOL: u8 = 1
+pub const WIRE_BYTES: u64 = 48
+pub const PROTOCOL: u8 = 2
 
 pub fn channel() -> u64 { prim.id_hash_full("carryon:pose") }
 
@@ -20,12 +20,13 @@ pub fn encode(c: Cargo, mut buf: [u8]) -> bool {
     wire.put_i32_le(mut buf, 20, c.source.z)
     wire.put_u32_le(mut buf, 24, c.state)
     wire.put_u64_le(mut buf, 28, c.mob)
-    wire.put_u32_le(mut buf, 36, 0)
+    wire.put_u64_le(mut buf, 36, c.target_hash)
+    wire.put_u32_le(mut buf, 44, 0)
     true
 }
 
 pub fn decode(buf: [u8]) -> Option<Cargo> {
-    if buf.len() != WIRE_BYTES || buf[0] != PROTOCOL || buf[2] > 1 || wire.get_u32_le(buf, 36) != 0 {
+    if buf.len() != WIRE_BYTES || buf[0] != PROTOCOL || buf[2] > 1 || wire.get_u32_le(buf, 44) != 0 {
         return .None
     }
     let c = Cargo {
@@ -33,6 +34,7 @@ pub fn decode(buf: [u8]) -> Option<Cargo> {
         baby: buf[2] != 0, variant: buf[3],
         source: cell(wire.get_i32_le(buf, 8), wire.get_i32_le(buf, 12), wire.get_i32_le(buf, 16), wire.get_i32_le(buf, 20)),
         state: wire.get_u32_le(buf, 24), mob: wire.get_u64_le(buf, 28),
+        target_hash: wire.get_u64_le(buf, 36),
     }
     if c.kind == 0 {
         let clear = empty_cargo()
@@ -49,12 +51,12 @@ pub fn decode(buf: [u8]) -> Option<Cargo> {
 }
 
 pub fn send_visual(player: u32, c: Cargo) -> bool needs { marrow.Net } {
-    let msg = [0u8; 40]
+    let msg = [0u8; 48]
     encode(c, mut msg) && marrow.Net.send_player(player, channel(), msg)
 }
 
 pub fn broadcast(c: Cargo) needs { marrow.WorldRead, marrow.Net } {
-    let msg = [0u8; 40]
+    let msg = [0u8; 48]
     if !encode(c, mut msg) { return }
     if c.kind != 0 {
         let p = c.source

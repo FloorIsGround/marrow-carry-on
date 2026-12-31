@@ -35,9 +35,14 @@ pub const SHEEP: u8 = 30
 pub const RABBIT: u8 = 31
 pub const MOOSHROOM: u8 = 32
 pub const GOAT: u8 = 33
+pub const CAT: u8 = 34
+pub const GENERIC_CONTAINER: u8 = 35
+pub const GENERIC_MOB: u8 = 36
 
 pub const MAX_CARRIERS: u64 = 32
-pub const MAX_TICKS: u64 = 2400
+pub const MAX_TICKS: u64 = 12000
+pub const MAX_CARRY_DIST: f64 = 128.0
+pub const PICKUP_REACH: f32 = 4.0
 pub const REPEAT_GUARD: u64 = 6
 
 pub fn target_name(kind: u8) -> str {
@@ -75,21 +80,31 @@ pub fn target_name(kind: u8) -> str {
         RABBIT => "minecraft:rabbit",
         MOOSHROOM => "minecraft:mooshroom",
         GOAT => "minecraft:goat",
+        CAT => "minecraft:cat",
         _ => "",
     }
 }
 
+pub fn known_target_hash(kind: u8) -> u64 {
+    let name = target_name(kind)
+    if name.is_empty() { 0u64 } else { prim.id_hash_full(name) }
+}
+
 pub fn container(kind: u8) -> bool {
-    kind >= CHEST && kind <= BLACK_SHULKER_BOX
+    (kind >= CHEST && kind <= BLACK_SHULKER_BOX) || kind == GENERIC_CONTAINER
 }
 
 pub fn chest(kind: u8) -> bool { kind == CHEST || kind == TRAPPED_CHEST }
 
 pub fn animal(kind: u8) -> bool {
-    kind >= PIG && kind <= GOAT
+    (kind >= PIG && kind <= CAT) || kind == GENERIC_MOB
 }
 
 pub fn weight(kind: u8, baby: bool) -> f64 {
+    if kind == CAT { return -0.10f64 }
+    if kind == GENERIC_MOB {
+        return if baby { -0.15f64 } else { -0.25f64 }
+    }
     if !baby && (kind == COW || kind == SHEEP || kind == MOOSHROOM || kind == GOAT) {
         return -0.30f64
     }
@@ -133,7 +148,7 @@ pub fn same_chunk(a: Cell, b: Cell) -> bool {
 }
 
 pub fn within(x: f64, y: f64, z: f64, radius: f64) -> bool {
-    radius > 0.0 && radius <= 64.0 && x * x + y * y + z * z <= radius * radius
+    radius > 0.0 && radius <= 256.0 && x * x + y * y + z * z <= radius * radius
 }
 
 pub fn near_cell(x: f64, y: f64, z: f64, p: Cell, reach: f64) -> bool {
@@ -149,10 +164,11 @@ pub struct Cargo {
     pub mob: u64
     pub baby: bool
     pub variant: u8
+    pub target_hash: u64
 }
 
 pub fn empty_cargo() -> Cargo {
-    Cargo { player: 0, kind: 0, source: cell(0, 0, 0, 0), state: 0, mob: 0, baby: false, variant: 0 }
+    Cargo { player: 0, kind: 0, source: cell(0, 0, 0, 0), state: 0, mob: 0, baby: false, variant: 0, target_hash: 0 }
 }
 
 pub fn valid_variant(kind: u8, index: u8) -> bool {
@@ -162,17 +178,21 @@ pub fn valid_variant(kind: u8, index: u8) -> bool {
         RABBIT => index <= 5,
         MOOSHROOM => index < 2,
         GOAT => index < 4,
+        CAT => index < 11,
+        GENERIC_MOB => index == 0,
         _ => false,
     }
 }
 
 pub fn Cargo.valid(c: Cargo) -> bool {
-    if c.player == 0 || !c.source.valid() { return false }
+    if c.player == 0 || !c.source.valid() || c.target_hash == 0 { return false }
     if animal(c.kind) {
+        if c.kind != GENERIC_MOB && c.target_hash != known_target_hash(c.kind) { return false }
         return c.mob != 0 && c.state == 0 && valid_variant(c.kind, c.variant)
     }
-    container(c.kind) && c.state > 0 && c.state < 0x40000000u32
-        && c.mob == 0 && !c.baby && c.variant == 0
+    if !container(c.kind) { return false }
+    if c.kind != GENERIC_CONTAINER && c.target_hash != known_target_hash(c.kind) { return false }
+    c.state > 0 && c.state < 0x40000000u32 && c.mob == 0 && !c.baby && c.variant == 0
 }
 
 pub fn overlap(a: Cargo, b: Cargo) -> bool {
@@ -188,6 +208,8 @@ pub struct Hold {
     pub began: u64
     pub discontinuities: u64
     pub slot: u32
+    pub slot_count: u32 = 0
+    pub mob_height: f64 = 1.8
     // The .26 mount call is queued. Lock both live handles while the server
     // drains that command, with no speculative second teleport or spawn.
     pub mount: u64 = 0
@@ -234,8 +256,6 @@ pub fn elapsed(start: u64, tick: u64) -> u64 {
 // several ordinary stacks. These bands are calibrated against real play,
 // using the current game's uncompressed payload as a proxy for complexity.
 pub fn container_weight(kind: u8, bytes: u64) -> f64 {
-    // At the same payload size a single chest reached the third band a
-    // little earlier than a barrel or shulker box.
     if bytes >= 1910 { return -0.75 }
     if bytes >= 1400 { return -0.60 }
     if bytes >= 906 || (chest(kind) && bytes >= 896) { return -0.45 }

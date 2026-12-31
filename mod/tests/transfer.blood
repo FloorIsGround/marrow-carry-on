@@ -12,7 +12,7 @@ priv layer CellState(faults: u32): marrow.WorldRead needs { marrow.WorldRead } {
         if slot == 4 && (faults & HIDDEN_SLOT) == 0 {
             result.key.bits = prim.id_hash_full("minecraft:diamond")
             result.amount = 5
-            result.aux_val = if x == 8 && (faults & OTHER_META) != 0 { 19 } else { 17 }
+            result.aux_val = if (x == 8 || x == 16) && (faults & OTHER_META) != 0 { 19 } else { 17 }
         }
         result
     }
@@ -35,12 +35,13 @@ priv const LOSE_PLAYER: u32 = 2048
 priv layer Obstruct(faults: u32): marrow.WorldWrite needs { marrow.WorldWrite } {
     fn set_block_flags(dim: i32, x: i32, y: i32, z: i32, state_id: u32, flags: u32) -> bool {
         if flags != WRITE_FLAGS { return false }
-        if x == 8 && state_id != 0 && (faults & REFUSE_CREATE) != 0 { return false }
+        let is_dst = x == 8 || x == 16
+        if is_dst && state_id != 0 && (faults & REFUSE_CREATE) != 0 { return false }
         if x == 6 && state_id == 0 && (faults & ACK_WITHOUT_RETIRE) != 0 { return true }
         if x == 6 && state_id == 0 && (faults & REFUSE_RETIRE) != 0 { return false }
-        if x == 8 && state_id == 0 && (faults & REFUSE_UNDO) != 0 { return false }
+        if is_dst && state_id == 0 && (faults & REFUSE_UNDO) != 0 { return false }
         let done = marrow.WorldWrite.set_block_flags(dim, x, y, z, state_id, flags)
-        if x == 8 && state_id != 0 && done {
+        if is_dst && state_id != 0 && done {
             let _ = marrow.WorldWrite.set_block_entity_nbt(dim, x, y, z, marrow.BE_NBT_INCLUDE_COMPONENTS,
                 [10u8, 0u8, 0u8, 0u8])
             return (faults & CREATE_THEN_FAIL) == 0
@@ -67,7 +68,7 @@ priv fn intact(pid: u32, p: Cell, data: [u8]) -> bool needs { marrow.WorldRead }
     n == data.len() && std.bytes.eq(result[0..n], data)
 }
 
-priv fn simulate_move(faults: u32, raw: [u8], src_ok: bool, dst_ok: bool, occupied: bool, across: bool) -> bool {
+priv fn simulate_move(faults: u32, raw: [u8], src_ok: bool, dst_ok: bool, occupied: bool, across: bool, dst_loaded: bool) -> bool {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let c = sample_cargo()
@@ -76,7 +77,7 @@ priv fn simulate_move(faults: u32, raw: [u8], src_ok: bool, dst_ok: bool, occupi
     let pid = c.player
     let _ = marrow.sim_add_player(sim, pid, 0, vec(6.5, 81.0, 5.5))
     marrow.sim_set_chunk_loaded(sim, 0, 0, 0, true)
-    marrow.sim_set_chunk_loaded(sim, 0, 1, 0, true)
+    marrow.sim_set_chunk_loaded(sim, 0, 1, 0, dst_loaded)
     marrow.sim_set_player_may_interact(sim, pid, 0, s.x, s.y, s.z, src_ok)
     marrow.sim_set_player_may_interact(sim, pid, 0, dst.x, dst.y, dst.z, dst_ok)
     provide { marrow.SimHost(sim) } {
@@ -89,8 +90,9 @@ priv fn simulate_move(faults: u32, raw: [u8], src_ok: bool, dst_ok: bool, occupi
         }
         marrow.sim_set_player_may_interact(sim, pid, 0, s.x, s.y, s.z, true)
         marrow.sim_set_player_may_interact(sim, pid, 0, dst.x, dst.y, dst.z, true)
+        marrow.sim_set_chunk_loaded(sim, 0, 1, 0, true)
         provide { CellState(0) } {
-            let expected = src_ok && dst_ok && !occupied && !across
+            let expected = src_ok && dst_ok && !occupied && (!across || dst_loaded)
                 && (faults & (REFUSE_CREATE | REFUSE_LOAD | LOAD_THEN_FAIL | CORRUPT_LOAD | REFUSE_RETIRE | CREATE_THEN_FAIL
                     | ACK_WITHOUT_RETIRE | OTHER_META | HIDDEN_SLOT | LOSE_PLAYER)) == 0
             if moved != expected { return false }
@@ -108,22 +110,24 @@ priv fn simulate_move(faults: u32, raw: [u8], src_ok: bool, dst_ok: bool, occupi
     }
 }
 
-test "transfer changes one location, never the inventory" {
+test "transfer changes one location, never the inventory, including across loaded chunks" {
     let raw = nbt.encode_nbt(nbt.parse_snbt("{CustomName:'Lunch',Items:[{Slot:4b,id:'minecraft:diamond',count:5}]}")?)
-    assert simulate_move(0, raw.view_of(), true, true, false, false)
-    assert simulate_move(0, raw.view_of(), false, true, false, false)
-    assert simulate_move(0, raw.view_of(), true, false, false, false)
-    assert simulate_move(0, raw.view_of(), true, true, true, false)
-    assert simulate_move(0, raw.view_of(), true, true, false, true)
+    assert simulate_move(0, raw.view_of(), true, true, false, false, true)
+    assert simulate_move(0, raw.view_of(), false, true, false, false, true)
+    assert simulate_move(0, raw.view_of(), true, false, false, false, true)
+    assert simulate_move(0, raw.view_of(), true, true, true, false, true)
+    // Loaded cross-chunk transfer succeeds; unloaded cross-chunk transfer fails cleanly.
+    assert simulate_move(0, raw.view_of(), true, true, false, true, true)
+    assert simulate_move(0, raw.view_of(), true, true, false, true, false)
 }
 
 test "failures before and after each host write conserve payloads" {
     let raw = nbt.encode_nbt(nbt.parse_snbt("{CustomName:'Lunch',Items:[{Slot:4b,id:'minecraft:diamond',count:5}]}")?)
     for faults in 0u32..512u32 {
-        assert simulate_move(faults, raw.view_of(), true, true, false, false)
+        assert simulate_move(faults, raw.view_of(), true, true, false, false, true)
     }
     for fault in [OTHER_META, HIDDEN_SLOT, LOSE_PLAYER] {
-        assert simulate_move(fault, raw.view_of(), true, true, false, false)
-        assert simulate_move(fault | REFUSE_UNDO, raw.view_of(), true, true, false, false)
+        assert simulate_move(fault, raw.view_of(), true, true, false, false, true)
+        assert simulate_move(fault | REFUSE_UNDO, raw.view_of(), true, true, false, false, true)
     }
 }

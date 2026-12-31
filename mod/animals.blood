@@ -4,16 +4,48 @@ namespace carryon
 // from NBT. A reservation refers to one loaded entity by both handle and UUID.
 pub fn movement_attribute() -> u64 { prim.id_hash_full("minecraft:movement_speed") }
 
-pub fn safe_animal(d: marrow.EntityDetails, m: marrow.EntityInfo) -> bool {
-    let bad = marrow.ED_FLAG_IS_PASSENGER | marrow.ED_FLAG_HAS_OWNER | marrow.ED_FLAG_TAMED
-        | marrow.ED_FLAG_IS_PLAYER | marrow.ED_FLAG_LEASHED | marrow.ED_FLAG_NO_GRAVITY
-    let required = marrow.ED_FLAG_LIVING | marrow.ED_FLAG_MOB | marrow.ED_FLAG_IS_ANIMAL
+pub const MAX_MOB_WIDTH: f64 = 1.5
+pub const MAX_MOB_HEIGHT: f64 = 2.0
+
+@derive(Copy, Eq)
+pub enum MobDeny {
+    None,
+    ForeignPet,
+    TooLarge,
+    Ineligible,
+}
+
+pub fn owner_matches(d: marrow.EntityDetails, carrier_uuid: Option<(u64, u64)>) -> bool {
+    let owned = marrow.ED_FLAG_HAS_OWNER | marrow.ED_FLAG_TAMED
+    if (d.flags & owned) == 0 { return true }
+    if (d.flags & marrow.ED_FLAG_HAS_OWNER) == 0 { return false }
+    carrier_uuid == .Some((d.owner_uuid_hi, d.owner_uuid_lo))
+}
+
+pub fn check_animal_for(d: marrow.EntityDetails, m: marrow.EntityInfo, carrier_uuid: Option<(u64, u64)>) -> MobDeny {
+    let bad = marrow.ED_FLAG_IS_PASSENGER | marrow.ED_FLAG_IS_PLAYER
+        | marrow.ED_FLAG_LEASHED | marrow.ED_FLAG_NO_GRAVITY
+    let required = marrow.ED_FLAG_LIVING | marrow.ED_FLAG_MOB
     let unsafe_state = marrow.ENTITY_FLAG_ON_FIRE | marrow.ENTITY_FLAG_INVISIBLE | marrow.ENTITY_FLAG_DEAD
-        | marrow.ENTITY_FLAG_HOSTILE | marrow.ENTITY_FLAG_IN_WATER | marrow.ENTITY_FLAG_IN_LAVA
-    (d.flags & (bad | required)) == required && d.health > 0.0 && (m.flags & unsafe_state) == 0
-        && m.bb_max.x > m.bb_min.x && m.bb_max.x - m.bb_min.x <= 1.0
-        && m.bb_max.z > m.bb_min.z && m.bb_max.z - m.bb_min.z <= 1.0
-        && m.bb_max.y > m.bb_min.y && m.bb_max.y - m.bb_min.y <= 2.0
+        | marrow.ENTITY_FLAG_HOSTILE | marrow.ENTITY_FLAG_IN_LAVA
+    if (d.flags & (bad | required)) != required || d.health <= 0.0 || (m.flags & unsafe_state) != 0 {
+        return .Ineligible
+    }
+    if !owner_matches(d, carrier_uuid) { return .ForeignPet }
+    let w_x = m.bb_max.x - m.bb_min.x
+    let w_z = m.bb_max.z - m.bb_min.z
+    let h = m.bb_max.y - m.bb_min.y
+    if !(w_x > 0.0 && w_z > 0.0 && h > 0.0) { return .Ineligible }
+    if w_x > MAX_MOB_WIDTH || w_z > MAX_MOB_WIDTH || h > MAX_MOB_HEIGHT { return .TooLarge }
+    .None
+}
+
+pub fn safe_animal_for(d: marrow.EntityDetails, m: marrow.EntityInfo, carrier_uuid: Option<(u64, u64)>) -> bool {
+    check_animal_for(d, m, carrier_uuid) == .None
+}
+
+pub fn safe_animal(d: marrow.EntityDetails, m: marrow.EntityInfo) -> bool {
+    safe_animal_for(d, m, .None)
 }
 
 pub fn animal_cell(dim: i32, pos: marrow.Vec3d) -> Option<Cell> {
@@ -27,7 +59,7 @@ pub fn on_target(o: marrow.Vec3d, dir: marrow.Vec3d, m: marrow.EntityInfo) -> Op
         min_x: m.bb_min.x, min_y: m.bb_min.y, min_z: m.bb_min.z,
         max_x: m.bb_max.x, max_y: m.bb_max.y, max_z: m.bb_max.z,
     }
-    let .Some(hit) = world_mirror.intersect_ray_aabb(o.x, o.y, o.z, dir.x, dir.y, dir.z, 2.5, bbox)
+    let .Some(hit) = world_mirror.intersect_ray_aabb(o.x, o.y, o.z, dir.x, dir.y, dir.z, PICKUP_REACH.to_f64(), bbox)
         else { return .None }
     .Some(hit.t)
 }
@@ -36,10 +68,18 @@ pub fn aimed_animal(pid: u32, s: marrow.PlayerMovementSample, m: marrow.EntityIn
     let .Some(o) = eye(pid, s) else { return false }
     let dir = look(s.yaw, s.pitch)
     let .Some(dist) = on_target(o, dir, m) else { return false }
-    if marrow.WorldRead.raycast_shapes(s.dim, o, dir, 2.5, marrow.RAYCAST_OUTLINE) is .Some(hit) {
+    if marrow.WorldRead.raycast_shapes(s.dim, o, dir, PICKUP_REACH, marrow.RAYCAST_OUTLINE) is .Some(hit) {
         if !(dist < hit.dist.to_f64()) { return false }
     }
     true
+}
+
+pub fn reachable_animal(pid: u32, s: marrow.PlayerMovementSample, m: marrow.EntityInfo) -> bool needs { marrow.WorldRead } {
+    let .Some(o) = eye(pid, s) else { return false }
+    let cx = (m.bb_min.x + m.bb_max.x) * 0.5
+    let cy = (m.bb_min.y + m.bb_max.y) * 0.5
+    let cz = (m.bb_min.z + m.bb_max.z) * 0.5
+    within(o.x - cx, o.y - cy, o.z - cz, PICKUP_REACH.to_f64() + 0.5)
 }
 
 pub fn dye(i: u8) -> str {
@@ -52,17 +92,43 @@ pub fn dye(i: u8) -> str {
     }
 }
 
-// This second, direct read also catches a passenger added since the last
-// mirror update. Only the small allowlisted visual index leaves this function.
-pub fn animal_variant(kind: u8, snbt: str) -> Option<u8> {
-    read_animal(kind, snbt, .None)
+pub fn cat_coat(i: u8) -> str {
+    match i {
+        0 => "tabby", 1 => "black", 2 => "red", 3 => "siamese",
+        4 => "british_shorthair", 5 => "calico", 6 => "persian", 7 => "ragdoll",
+        8 => "white", 9 => "jellie", 10 => "all_black",
+        _ => "",
+    }
 }
 
 priv fn join_uuid(a: i32, b: i32) -> u64 {
     (a.to_u32().to_u64() << 32u32) | b.to_u32().to_u64()
 }
 
+priv fn snbt_owner_ok(doc: nbt.NbtDoc, root: u32, carrier_uuid: Option<(u64, u64)>) -> bool {
+    for key in ["Owner", "owner"] {
+        if doc.get_field(root, key) is .Some(node) {
+            let .Some(carrier) = carrier_uuid else { return false }
+            let .Some(words) = doc.as_ints(node) else { return false }
+            if words.len() != 4 || (join_uuid(words[0], words[1]), join_uuid(words[2], words[3])) != carrier {
+                return false
+            }
+        }
+    }
+    true
+}
+
+// This second, direct read also catches a passenger added since the last
+// mirror update. Only the small allowlisted visual index leaves this function.
+pub fn animal_variant(kind: u8, snbt: str) -> Option<u8> {
+    read_animal_for(kind, snbt, .None, .None)
+}
+
 pub fn read_animal(kind: u8, snbt: str, expected: Option<(u64, u64)>) -> Option<u8> {
+    read_animal_for(kind, snbt, expected, .None)
+}
+
+pub fn read_animal_for(kind: u8, snbt: str, expected: Option<(u64, u64)>, carrier_uuid: Option<(u64, u64)>) -> Option<u8> {
     if !animal(kind) || snbt.is_empty() || snbt.len() > 16384 { return .None }
     let doc = try { nbt.parse_snbt_limited(snbt, 24, 2048)? } catch {
         nbt.NbtError.Truncated | nbt.NbtError.UnknownTag | nbt.NbtError.MaxDepth | nbt.NbtError.MaxNodes
@@ -75,12 +141,27 @@ pub fn read_animal(kind: u8, snbt: str, expected: Option<(u64, u64)>) -> Option<
         let .Some(node) = doc.get_field(root, "UUID") else { return .None }
         let .Some(words) = doc.as_ints(node) else { return .None }
         if words.len() != 4 || (join_uuid(words[0], words[1]), join_uuid(words[2], words[3])) != uuid { return .None }
-        let .Some(id) = doc.get_field(root, "id") else { return .None }
-        let .Some(name) = doc.as_str_bytes(id) else { return .None }
-        if !std.bytes.eq(name, target_name(kind)) { return .None }
+        if kind != GENERIC_MOB {
+            let .Some(id) = doc.get_field(root, "id") else { return .None }
+            let .Some(name) = doc.as_str_bytes(id) else { return .None }
+            if !std.bytes.eq(name, target_name(kind)) { return .None }
+        }
     }
-    for key in ["Passengers", "passengers", "Leash", "leash", "Owner", "owner", "vehicle"] {
+    for key in ["Passengers", "passengers", "Leash", "leash", "vehicle"] {
         if doc.get_field(root, key) is .Some(_) { return .None }
+    }
+    if !snbt_owner_ok(doc, root, carrier_uuid) { return .None }
+    if kind == GENERIC_MOB { return .Some(0) }
+    if kind == CAT {
+        if doc.get_field(root, "variant") is .Some(node) {
+            if doc.as_str_bytes(node) is .Some(v) {
+                for i in 0u8..11u8 {
+                    let full = "minecraft:${cat_coat(i)}"
+                    if std.bytes.eq(v, full) || std.bytes.eq(v, cat_coat(i)) { return .Some(i) }
+                }
+            }
+        }
+        return .Some(0)
     }
     if kind == PIG {
         if tagged(doc, "Saddle", 1) || doc.get_field(root, "saddle") is .Some(_) { return .None }
@@ -130,14 +211,18 @@ priv fn tagged(doc: nbt.NbtDoc, key: str, value: i64) -> bool {
     doc.as_i64(node) == .Some(value)
 }
 
-pub fn inspect_animal(target: ai.EntityId, kind: u8, uuid: (u64, u64)) -> Option<u8> needs { marrow.WorldRead } {
+pub fn inspect_animal_for(target: ai.EntityId, kind: u8, uuid: (u64, u64), carrier_uuid: Option<(u64, u64)>) -> Option<u8> needs { marrow.WorldRead } {
     let seat = [ai.ENTITY_NULL; 1]
     if marrow.WorldRead.entity_passengers(target, mut seat) != 0 { return .None }
     let bytes = Vec.filled<u8>(16384, 0)
     let n = marrow.WorldRead.entity_save_nbt(target, 0, mut bytes.view_of_mut())
     if n <= 0 || n.to_u64() > bytes.len() { return .None }
     let src = try { std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()])? } catch { std.Malformed { .. } => return .None }
-    read_animal(kind, src, .Some(uuid))
+    read_animal_for(kind, src, .Some(uuid), carrier_uuid)
+}
+
+pub fn inspect_animal(target: ai.EntityId, kind: u8, uuid: (u64, u64)) -> Option<u8> needs { marrow.WorldRead } {
+    inspect_animal_for(target, kind, uuid, .None)
 }
 
 pub fn valid_animal(h: Hold) -> bool needs { marrow.WorldRead } {
@@ -147,9 +232,9 @@ pub fn valid_animal(h: Hold) -> bool needs { marrow.WorldRead } {
     let .Some(mob) = marrow.WorldRead.entity_get(id) else { return false }
     let .Some(d) = marrow.WorldRead.entity_details(id) else { return false }
     let seat = [ai.ENTITY_NULL; 1]
-    mob.dim == c.source.dim && mob.type_hash == prim.id_hash_full(target_name(c.kind))
-        && safe_animal(d, mob) && marrow.WorldRead.entity_passengers(id, mut seat) == 0
-        && animal_cell(mob.dim, mob.pos) == .Some(c.source) && live(c.player, c.source) is .Some(_)
+    mob.dim == c.source.dim && mob.type_hash == c.target_hash
+        && safe_animal_for(d, mob, .Some(h.owner)) && marrow.WorldRead.entity_passengers(id, mut seat) == 0
+        && near_cell(mob.pos.x, mob.pos.y, mob.pos.z, c.source, 2.5) && live(c.player, c.source) is .Some(_)
 }
 
 pub fn place_animal(h: Hold, dst: Cell, yaw: f32) -> bool
@@ -157,12 +242,17 @@ pub fn place_animal(h: Hold, dst: Cell, yaw: f32) -> bool
     let c = h.load
     let pid = c.player
     let id = ai.EntityId { bits: c.mob }
-    if !dst.valid() || c.source.dim != dst.dim || !uncontested(true) || !allowed_type(c.kind)
-        || !valid_animal(h) || inspect_animal(id, c.kind, h.identity) != .Some(c.variant) { return false }
+    if !dst.valid() || c.source.dim != dst.dim || !uncontested(true) || !allowed_target_hash(c.target_hash, true)
+        || !valid_animal(h) || inspect_animal_for(id, c.kind, h.identity, .Some(h.owner)) != .Some(c.variant) { return false }
     let .Some(ground) = dst.offset(prim.FACE_DOWN) else { return false }
-    let .Some(head) = dst.offset(prim.FACE_UP) else { return false }
-    if !solid_support(pid, ground) || mirrored(pid, dst) != .Some(0)
-        || mirrored(pid, head) != .Some(0) || !free_volume(dst, 1.999, c.mob) { return false }
+    if !solid_support(pid, ground) || mirrored(pid, dst) != .Some(0) { return false }
+    let tall = h.mob_height > 0.95
+    if tall {
+        let .Some(head) = dst.offset(prim.FACE_UP) else { return false }
+        if mirrored(pid, head) != .Some(0) { return false }
+    }
+    let clearance = if tall { 1.999 } else { 0.999 }
+    if !free_volume(dst, clearance, c.mob) { return false }
     let landing = vec(dst.x.to_f64() + 0.5, dst.y.to_f64(), dst.z.to_f64() + 0.5)
     marrow.WorldWrite.entity_teleport(id, dst.dim, landing, yaw, 0.0, 0) == id
 }
@@ -179,11 +269,8 @@ pub fn seat_chicken(h: Hold, target: ai.EntityId, s: marrow.PlayerMovementSample
     let .Some(m) = marrow.WorldRead.entity_get(target) else { return false }
     let .Some(d) = marrow.WorldRead.entity_details(target) else { return false }
     if !safe_animal(d, m) || (d.flags & marrow.ED_FLAG_BABY) != 0 || m.type_hash != prim.id_hash_full(target_name(PIG))
-        || m.dim != s.dim || !within(s.pos.x - m.pos.x, s.pos.y - m.pos.y, s.pos.z - m.pos.z, 2.5)
-        || !aimed_animal(pid, s, m) { return false }
+        || m.dim != s.dim || !reachable_animal(pid, s, m) { return false }
     let .Some(p) = animal_cell(m.dim, m.pos) else { return false }
-    // Test the footprint around the actual feet, including any adjoining
-    // cells the vehicle straddles. A pig need not stand on a block centre.
     if !same_chunk(p, c.source) || p == c.source || m.pos.y - p.y.to_f64() > 0.01 { return false }
     let x0 = std.f64.floor(m.pos.x - 0.499).to_i32()
     let z0 = std.f64.floor(m.pos.z - 0.499).to_i32()

@@ -1,6 +1,11 @@
 {
   "key.category.carryon.main": "Carry On",
   "key.carryon.carry": "Carry (hold and use)",
-  "carryon.notice.same_chunk": "Set this down in its original chunk",
-  "carryon.notice.changed": "The container changed or became unavailable"
+  "carryon.notice.changed": "The container changed or became unavailable",
+  "carryon.notice.double_chest": "Cannot carry a double chest",
+  "carryon.notice.locked": "Cannot carry a locked container",
+  "carryon.notice.in_use": "Container is currently in use",
+  "carryon.notice.foreign_pet": "You can only carry your own tamed animals",
+  "carryon.notice.too_large": "Too large to carry",
+  "carryon.notice.blocked": "Cannot place here"
 }

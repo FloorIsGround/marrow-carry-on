@@ -5,7 +5,7 @@ Move a full chest across the room or take a pig back to its pen. This is an unof
 <!-- release-gallery -->
 ![A second player sees the chest held in both arms.](docs/media/carry-chest.png)
 
-[Download 0.1.1](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.1) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.2](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.2) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>
@@ -48,30 +48,30 @@ After the move, the same named chest sits by the wheat on the left.
 
 ## Pick up and set down
 
-1. Empty both hands. Stand within about two blocks of the target in Survival or Creative.
+1. Empty both hands. Stand within reach (about 4 blocks) of the target in Survival or Creative.
 2. Hold **Left Shift** and right-click. Release Shift and walk. You can rebind **Carry (hold and use)** separately from Sneak.
-3. Right-click a clear spot on solid ground. A blocked placement keeps the load in your arms so you can try again. Use the original spot to cancel.
+3. Right-click a clear spot to set it down. A blocked placement keeps the load in your arms and displays a brief actionbar notice so you can try another spot. Use the original spot to cancel.
 
-**Keep containers in their original 16 × 16 chunk.** For a first try, use a closed single chest with open space above it and a plain floor underneath. Leave space around redstone, hoppers, fluids, torches and other containers. A message appears if you try to cross a chunk boundary with a container.
+Containers and animals can be carried freely across loaded chunk boundaries within the same dimension (up to 128 blocks from the pickup spot), including chests placed beside beds, stairs, doors, or torches and unopened village loot chests.
 
 While your hands are full, you move more slowly. The weight depends on the animal or on how much data the container holds. You can sprint, crouch and switch camera views. Attacking, mining, opening your inventory and changing the selected slot are blocked. Taking damage or pressing the drop key leaves your load in place.
 
 ## What you can carry
 
-| Target | Supported in 0.1.0 |
+| Target | Supported in 0.1.2 |
 | --- | --- |
-| Storage | Single chests and trapped chests, barrels, plain shulker boxes and all sixteen dyed variants |
-| Machines | Idle furnaces, blast furnaces, smokers, droppers, dispensers and hoppers on stable sites |
-| Animals | Pigs, cows, sheep, chickens, rabbits, goats and mooshrooms, including babies |
+| Storage | Single chests and trapped chests (including unopened village loot chests), barrels, plain and dyed shulker boxes, and compatible modded single-block containers (up to 54 slots) |
+| Machines | Idle furnaces, blast furnaces, smokers, droppers, dispensers and hoppers |
+| Animals & Mobs | All passive/neutral animals, pets (including cats with exact coat previews and your own tamed pets), farm animals, babies, villagers, and compatible modded creatures up to 1.5 × 2.0 blocks |
 | Passengers | Use a carried chicken on an unoccupied adult pig in the same chunk with room overhead |
 
-Locked, open, double, unlooted, active or waterlogged containers are excluded. There is a 32 KiB limit on the serialized block entity. Animals must be alive, unowned, unmounted, free of passengers and leashes, and small enough for the landing. Saddled pigs, hostile mobs, players, villagers, horses, ender chests and blocks from other mods are outside this version’s scope.
+Locked, open, double, active or waterlogged containers are excluded. There is a 32 KiB limit on the serialized block entity. Animals must be alive, non-hostile, unmounted, free of passengers and leashes, not owned by another player, and within size limits. Saddled pigs, hostile mobs, bosses, players and ender chests are excluded.
 
-The original stays in the world until the move succeeds. It is hidden while carried, so **its old position can still block your path**. Animals can cross loaded chunk boundaries within the same dimension. Stay within 48 blocks of the source and finish within two minutes at normal tick speed. Death, quitting, a teleport, switching dimensions, or filling either hand cancels the move. A restart leaves a pending load at its source. Animals keep their UUIDs and can still age.
+The original stays in the world until the move succeeds. It is hidden while carried, so **its old position can still block your path**. Stay within 128 blocks of the source and finish within ten minutes at normal tick speed. Death, quitting, a teleport, switching dimensions, or filling either hand cancels the move. A restart leaves a pending load at its source. Animals keep their UUIDs and can still age.
 
 ## Using a modpack
 
-Carry On checks vanilla permissions and server-side deny tags. It also declines moves when another mod might veto the interaction. On a large pack this can disable pickup entirely. [Server configuration and transfer limits](docs/safety.md) explain how to review specific companion versions and what to leave disabled. No configuration is needed when playing with Carry On alone.
+Carry On works out of the box alongside other Marrow mods while honoring vanilla permissions and server-side deny tags (`carryon:block_blacklist`, `carryon:entity_blacklist`, `c:immovable`, `c:relocation_not_supported`). Servers running third-party land-claim mods can optionally enable strict companion pinning via `carryon.require_reviewed_handlers = "true"` and `carryon.reviewed_handlers = "id@version,..."` in `config/carryon.bcfg`; see [server configuration](docs/safety.md).
 
 ## Build and test
 

@@ -6,7 +6,6 @@ test "container weight tracks five measured ranges including component-heavy sin
         assert value >= -0.75 && value <= -0.15
         if size != 0 { assert value <= container_weight(BARREL, size - 1) }
     }
-    // Encoded sizes from the same single-slot, varying-metadata fixture.
     for n in [225u64, 327u64, 397u64] { assert container_weight(BARREL, n) == -0.15 }
     for n in [429u64, 837u64, 875u64] { assert container_weight(BARREL, n) == -0.30 }
     for n in [907u64, 939u64, 1385u64] { assert container_weight(BARREL, n) == -0.45 }
@@ -17,14 +16,22 @@ test "container weight tracks five measured ranges including component-heavy sin
     assert container_weight(SHULKER_BOX, 892) == -0.30
 }
 
-test "authority rejects malformed container data and unsafe metadata" {
+test "authority rejects malformed or locked container data while permitting unopened village loot chests" {
     let good = nbt.encode_nbt(nbt.parse_snbt("{CustomName:'Lunch',Items:[{Slot:2b,id:'minecraft:diamond',count:5,components:{'minecraft:custom_data':{sample:7}}}]}")?)
     assert payload_slots(CHEST, good.view_of()) == .Some(1)
     assert payload_slots(BARREL, good.view_of()) == .Some(1)
     assert payload_slots(PIG, good.view_of()) is .None
+    // Unopened village/dungeon loot table chests are permitted and keep their LootTable intact.
+    let loot_chest = nbt.encode_nbt(nbt.parse_snbt("{LootTable:'minecraft:chests/village/village_plains_house',LootTableSeed:12345L}")?)
+    assert payload_slots(CHEST, loot_chest.view_of()) == .Some(0)
+    // Generic modded containers up to 54 slots are supported.
+    let big = nbt.encode_nbt(nbt.parse_snbt("{Items:[{Slot:53b,id:'minecraft:emerald',count:1}]}")?)
+    assert payload_slots_n(GENERIC_CONTAINER, 54, big.view_of()) == .Some(1)
+    assert payload_slots_n(GENERIC_CONTAINER, 27, big.view_of()) is .None
+
     for n in 0u64..good.len() { assert payload_slots(CHEST, good.view_of()[0..n]) is .None }
     for text in ["{Items:'no'}", "{x:1}", "{id:'minecraft:chest'}", "{lock:{}}", "{Lock:'A'}",
-                 "{components:{'minecraft:lock':{}}}", "{LootTable:'minecraft:chests/shipwreck_treasure'}",
+                 "{components:{'minecraft:lock':{}}}",
                  "{Items:[{Slot:-1b,id:'minecraft:stone'}]}", "{Items:[{Slot:27b,id:'minecraft:stone'}]}",
                  "{Items:[{Slot:1,id:'minecraft:air'}]}", "{Items:[{Slot:1,id:'minecraft:stone',count:0}]}",
                  "{Items:[{Slot:2,id:'minecraft:paper'},{Slot:2,id:'minecraft:apple'}]}"] {
@@ -39,8 +46,11 @@ test "authority rejects malformed container data and unsafe metadata" {
     assert payload_slots(CHEST, empty.view_of()) == .Some(0)
 }
 
-test "mounted or leashed animals are ineligible" {
+test "mounted or leashed animals are ineligible while cats and own pets work" {
     assert animal_variant(PIG, "{id:'minecraft:pig'}") == .Some(0)
+    assert animal_variant(CAT, "{id:'minecraft:cat',variant:'minecraft:calico'}") == .Some(5)
+    assert animal_variant(CAT, "{id:'minecraft:cat',variant:'minecraft:future_coat'}") == .Some(0)
+    assert animal_variant(GENERIC_MOB, "{id:'minecraft:fox'}") == .Some(0)
     assert animal_variant(COW, "{Passengers:[{id:'minecraft:chicken'}]}") is .None
     assert animal_variant(PIG, "{leash:{X:7,Y:1,Z:4}}") is .None
     assert animal_variant(PIG, "{leash:") is .None
@@ -49,6 +59,14 @@ test "mounted or leashed animals are ineligible" {
     assert animal_variant(SHEEP, "{color:'unknown'}") is .None
     assert animal_variant(SHEEP, "{Color:-1}") is .None
     assert animal_cell(3, vec(-0.015, 22.75, -16.0)) == .Some(cell(3, -1, 22, -16))
+
+    // Own tamed cat/wolf allowed; foreign owner rejected.
+    let owner = (0x1FFFFFFFFu64, 0xFFFFFFFEu64)
+    let other = (0x1u64, 0x2u64)
+    let pet_snbt = "{id:'minecraft:cat',variant:'minecraft:siamese',Owner:[I;1,-1,0,-2]}"
+    assert read_animal_for(CAT, pet_snbt, .None, .Some(owner)) == .Some(3)
+    assert read_animal_for(CAT, pet_snbt, .None, .Some(other)) is .None
+    assert read_animal_for(CAT, pet_snbt, .None, .None) is .None
 }
 
 test "a stale or cross-world pose never reappears" {
@@ -99,8 +117,9 @@ test "only recognized coat and horn fields are sent for each species" {
     assert animal_variant(MOOSHROOM, "{Type:'brown'}") == .Some(1)
     assert animal_variant(RABBIT, "{RabbitType:99}") is .None
     let c = empty_cargo()
-    for k in PIG..(GOAT + 1u8) {
+    for k in PIG..(CAT + 1u8) {
         c.kind = k
+        c.target_hash = known_target_hash(k)
         for i in 0u32..256u32 {
             c.variant = i.to_u8()
             if !valid_variant(k, c.variant) { assert appearance(c) == "" } else {
@@ -141,4 +160,7 @@ test "direct animal read must match the mirrored handle, UUID and species" {
     assert read_animal(PIG, doc, .Some(id)) is .None
     assert read_animal(COW, doc, .Some((0, 0))) is .None
     assert read_animal(COW, "{id:'minecraft:cow'}", .Some(id)) is .None
+    let fox = "{id:'minecraft:fox',UUID:[I;1,-1,0,-2]}"
+    assert read_animal(GENERIC_MOB, fox, .Some(id)) == .Some(0)
+    assert read_animal(GENERIC_MOB, fox, .Some((0, 0))) is .None
 }

@@ -58,7 +58,7 @@ pub fn receive(mut st: Views, c: Cargo, now: u64) {
 pub fn on_net_s2c() needs { marrow.Core, marrow.WorldRead, marrow.Net } {
     let wid = marrow.WorldRead.world_identity()
     let now = marrow.Core.wall_time_ns()
-    let buf = [0u8; 40]
+    let buf = [0u8; 48]
     for _ in 0u32..64u32 {
         let .Some((_, n)) = marrow.Net.recv(channel(), mut buf) else { break }
         if n.to_u64() != WIRE_BYTES { continue }
@@ -93,8 +93,8 @@ priv fn masks(mut st: Views) needs { marrow.Gpu, marrow.WorldRead } {
         if animal(c.kind) {
             let target = ai.EntityId { bits: c.mob }
             let .Some(m) = marrow.WorldRead.entity_get(target) else { continue }
-            if m.type_hash == prim.id_hash_full(target_name(c.kind)) && m.dim == p.dim
-                && near_cell(m.pos.x, m.pos.y, m.pos.z, p, 2.0) {
+            if m.type_hash == c.target_hash && m.dim == p.dim
+                && near_cell(m.pos.x, m.pos.y, m.pos.z, p, 3.0) {
                 animals[n] = target
                 n += 1
             }
@@ -122,7 +122,10 @@ pub fn input_blocked(ev: marrow.RawInputEvent) -> bool {
     (ev.action_mask & mask) != 0
 }
 
-pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui } {
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Net } {
+    if !marrow.Ui.gui_screen_open() {
+        sync_carry_key(false)
+    }
     if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0 { return }
     let .Some(ev) = marrow.Input.raw_event() else { return }
     if !input_blocked(ev) || marrow.Ui.gui_screen_open() { return }
@@ -187,8 +190,11 @@ pub fn on_world_render_instanced() needs { marrow.Core, marrow.Gpu, marrow.World
                 if hidden == "1" || hidden == "true" { continue }
             }
             let .Some(anchor) = anchor_for(player, cam) else { continue }
-            if l.value.entries[i].preview == 0 && (c.baby || c.variant != 0) {
-                l.value.entries[i].preview = marrow.Gpu.entity_preview_intern(prim.id_hash_full(target_name(c.kind)), appearance(c))
+            if l.value.entries[i].preview == 0 && (c.baby || c.variant != 0 || c.kind == CAT) {
+                let app = appearance(c)
+                if !app.is_empty() {
+                    l.value.entries[i].preview = marrow.Gpu.entity_preview_intern(c.target_hash, app)
+                }
             }
             let instance = if first { held_animal(c, cam, state) } else { carried_animal(c, anchor) }
             let _ = marrow.Gpu.world_entity_draw_ex([instance], [l.value.entries[i].preview])

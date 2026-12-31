@@ -1,5 +1,9 @@
 namespace carryon
 
+priv fn notice(pid: u32, key: str) needs { marrow.WorldWrite } {
+    let _ = marrow.WorldWrite.send_player_message(pid, marrow.MSG_KIND_ACTIONBAR | marrow.MSG_FLAG_TRANSLATABLE, key)
+}
+
 priv fn sound(c: Cargo, p: Cell, taking: bool) needs { marrow.WorldRead, marrow.WorldWrite } {
     let _ = marrow.WorldWrite.player_swing(c.player, 0)
     if animal(c.kind) { return }
@@ -18,7 +22,8 @@ priv fn remove_effects(c: Cargo) needs { marrow.WorldWrite } {
     }
 }
 
-priv fn begin_hold(mut st: Carriers, c: Cargo, sample: marrow.PlayerMovementSample, identity: (u64, u64), speed: f64) -> bool
+priv fn begin_hold(mut st: Carriers, c: Cargo, sample: marrow.PlayerMovementSample, identity: (u64, u64),
+                   speed: f64, slot_count: u32, mob_height: f64) -> bool
     needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
     if !st.available(c) { return false }
     let pid = c.player
@@ -37,6 +42,7 @@ priv fn begin_hold(mut st: Carriers, c: Cargo, sample: marrow.PlayerMovementSamp
     }
     st.active.push(Hold {
         load: c, owner, identity, began: st.clock, discontinuities: sample.discontinuities, slot,
+        slot_count, mob_height,
     })
     sound(c, c.source, true)
     broadcast(c)
@@ -58,7 +64,7 @@ priv fn still_carrying(h: Hold, now: u64) -> Option<marrow.PlayerMovementSample>
     if elapsed(h.began, now) >= MAX_TICKS || marrow.WorldRead.player_uuid(pid) != .Some(h.owner)
         || marrow.WorldRead.player_selected_slot(pid.to_u64()) != h.slot { return .None }
     let .Some(s) = participant(pid, c.source.dim) else { return .None }
-    if s.discontinuities != h.discontinuities || !near_cell(s.pos.x, s.pos.y, s.pos.z, c.source, 48.0) { return .None }
+    if s.discontinuities != h.discontinuities || !near_cell(s.pos.x, s.pos.y, s.pos.z, c.source, MAX_CARRY_DIST) { return .None }
     if animal(c.kind) {
         if !valid_animal(h) { return .None }
     } else if live(pid, c.source) != .Some(c.state) { return .None }
@@ -80,21 +86,24 @@ priv fn release_at(mut st: Carriers, i: u64, hit: Cell, face: u8)
         return
     }
     let .Some(dst) = hit.offset(face) else { return }
-    if !animal(c.kind) && !same_chunk(c.source, dst) {
-        let _ = marrow.WorldWrite.send_player_message(c.player, marrow.MSG_KIND_ACTIONBAR | marrow.MSG_FLAG_TRANSLATABLE,
-            "carryon.notice.same_chunk")
+    if st.reserved(dst) {
+        notice(c.player, "carryon.notice.blocked")
         return
     }
-    if st.reserved(dst) { return }
     if animal(c.kind) {
-        if !place_animal(h, dst, s.yaw) { return }
+        if !place_animal(h, dst, s.yaw) {
+            notice(c.player, "carryon.notice.blocked")
+            return
+        }
     } else {
         match place_container(h, dst, face) {
-            .Blocked => return,
+            .Blocked => {
+                notice(c.player, "carryon.notice.blocked")
+                return
+            },
             .Changed => {
                 end_hold(mut st, i)
-                let _ = marrow.WorldWrite.send_player_message(c.player, marrow.MSG_KIND_ACTIONBAR | marrow.MSG_FLAG_TRANSLATABLE,
-                    "carryon.notice.changed")
+                notice(c.player, "carryon.notice.changed")
                 return
             },
             .Moved => {},
@@ -106,38 +115,65 @@ priv fn release_at(mut st: Carriers, i: u64, hit: Cell, face: u8)
 
 priv fn take_container(mut st: Carriers, ev: marrow.EventContext, p: Cell) -> bool
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Data } {
-    let kind = kind_for(ev.block_hash, false)
-    if kind == 0 || !p.valid() || !uncontested(false) || !allowed_type(kind) { return false }
+    if !p.valid() || !uncontested(false) || !allowed_target_hash(ev.block_hash, false) { return false }
     let pid = ev.player_id
     let .Some(s) = participant(pid, ev.dim) else { return false }
-    if !within(s.pos.x - p.x.to_f64() - 0.5, s.pos.y - p.y.to_f64(), s.pos.z - p.z.to_f64() - 0.5, 2.5) || !aimed(pid, s, p, ev.face, 2.5) { return false }
+    let .Some(o) = eye(pid, s) else { return false }
+    if !within(o.x - p.x.to_f64() - 0.5, o.y - p.y.to_f64() - 0.5, o.z - p.z.to_f64() - 0.5, PICKUP_REACH.to_f64() + 0.5)
+        || !aimed(pid, s, p, ev.face, PICKUP_REACH) { return false }
     let .Some(state) = mirrored(pid, p) else { return false }
-    let c = Cargo { player: pid, kind, source: p, state, mob: 0, baby: false, variant: 0 }
+    let known = kind_for(ev.block_hash, false)
+    let kind = if known != 0 { known } else { GENERIC_CONTAINER }
+    let target_hash = if known != 0 { known_target_hash(known) } else { marrow.WorldRead.block_to_item(state) }
+    if target_hash == 0 { return false }
+    let c = Cargo { player: pid, kind, source: p, state, mob: 0, baby: false, variant: 0, target_hash }
     if !st.available(c) { return false }
     let data = Vec.filled<u8>(NBT_LIMIT, 0)
-    let .Some(n) = eligible_container(c, mut data.view_of_mut()) else { return false }
-    begin_hold(mut st, c, s, block_fingerprint(data.view_of()[0..n]), container_weight(kind, n))
+    let (elig, deny) = eligible_container_checked(c, mut data.view_of_mut())
+    let .Some((n, slot_count)) = elig else {
+        match deny {
+            .DoubleChest => notice(pid, "carryon.notice.double_chest"),
+            .Locked => notice(pid, "carryon.notice.locked"),
+            .InUse => notice(pid, "carryon.notice.in_use"),
+            .None | .NotContainer | .InvalidState => {},
+        }
+        return false
+    }
+    begin_hold(mut st, c, s, block_fingerprint(data.view_of()[0..n]), container_weight(kind, n), slot_count, 1.0)
 }
 
 priv fn take_animal(mut st: Carriers, ev: marrow.EntityInteractEvent) -> bool
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Data } {
-    let kind = kind_for(ev.target_type_hash, true)
-    if kind == 0 || !uncontested(true) || !allowed_type(kind) { return false }
+    if !uncontested(true) || !allowed_target_hash(ev.target_type_hash, true) { return false }
     let pid = ev.player_id
     let id = ev.target_id
     let .Some(s) = participant(pid, ev.dim) else { return false }
+    let .Some(carrier_uuid) = marrow.WorldRead.player_uuid(pid) else { return false }
     let .Some(m) = marrow.WorldRead.entity_get(id) else { return false }
     let .Some(d) = marrow.WorldRead.entity_details(id) else { return false }
-    if !safe_animal(d, m) || m.type_hash != ev.target_type_hash || m.dim != ev.dim
-        || !within(s.pos.x - m.pos.x, s.pos.y - m.pos.y, s.pos.z - m.pos.z, 2.5)
-        || !aimed_animal(pid, s, m) { return false }
+    if m.type_hash != ev.target_type_hash || m.dim != ev.dim || !reachable_animal(pid, s, m) { return false }
+    match check_animal_for(d, m, .Some(carrier_uuid)) {
+        .None => {},
+        .ForeignPet => {
+            notice(pid, "carryon.notice.foreign_pet")
+            return false
+        },
+        .TooLarge => {
+            notice(pid, "carryon.notice.too_large")
+            return false
+        },
+        .Ineligible => return false,
+    }
     let .Some(source) = animal_cell(ev.dim, m.pos) else { return false }
     if live(pid, source) is .None { return false }
     let .Some(uuid) = marrow.WorldRead.entity_uuid(id) else { return false }
-    let .Some(variant) = inspect_animal(id, kind, uuid) else { return false }
+    let known = kind_for(ev.target_type_hash, true)
+    let kind = if known != 0 { known } else { GENERIC_MOB }
+    let .Some(variant) = inspect_animal_for(id, kind, uuid, .Some(carrier_uuid)) else { return false }
     let baby = (d.flags & marrow.ED_FLAG_BABY) != 0
-    let c = Cargo { player: pid, kind, source, state: 0, mob: id.bits, baby, variant }
-    begin_hold(mut st, c, s, uuid, weight(kind, baby))
+    let mob_h = m.bb_max.y - m.bb_min.y
+    let c = Cargo { player: pid, kind, source, state: 0, mob: id.bits, baby, variant, target_hash: ev.target_type_hash }
+    begin_hold(mut st, c, s, uuid, weight(kind, baby), 0, mob_h)
 }
 
 pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Data } {
@@ -248,6 +284,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
 }
 
 priv fn forget(pid: u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0 { return }
     if marrow.state_try_claim_server<Carriers>() is .Ready { lease } {
         let st: marrow.StateLease<Carriers> = move lease
         key_event(mut st.value, pid, [PROTOCOL, 0u8])
@@ -270,7 +307,7 @@ pub fn on_player_join() needs { marrow.Core, marrow.WorldRead, marrow.Net } {
     if marrow.state_try_claim_server<Carriers>() is .Ready { lease } {
         for h in lease.value.active {
             let p = h.load.source
-            if p.dim == sample.dim && near_cell(sample.pos.x, sample.pos.y, sample.pos.z, p, 48.0) {
+            if p.dim == sample.dim && near_cell(sample.pos.x, sample.pos.y, sample.pos.z, p, MAX_CARRY_DIST) {
                 let _ = send_visual(ev.player_id, h.load)
             }
         }

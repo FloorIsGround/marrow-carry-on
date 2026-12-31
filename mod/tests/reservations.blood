@@ -38,6 +38,7 @@ test "a pending mount reserves the vehicle and rider without locking other mobs"
     let st = carriers()
     let c = sample_cargo()
     c.kind = CHICKEN
+    c.target_hash = known_target_hash(CHICKEN)
     c.state = 0
     c.mob = 81
     let h = test_hold(c)
@@ -47,6 +48,7 @@ test "a pending mount reserves the vehicle and rider without locking other mobs"
     c.player += 1
     assert !st.available(c)
     c.kind = PIG
+    c.target_hash = known_target_hash(PIG)
     c.mob = 82
     assert !st.available(c)
     c.mob = 83
@@ -85,6 +87,17 @@ priv layer ProtectedSpot(owner: (u64, u64)): marrow.WorldRead needs { marrow.Wor
             dim: 0, x: 8, y: 80, z: 7, face: prim.FACE_UP, block_id: 1,
             hit_pos: vec(8.5, 81.0, 7.5), dist: 3.26,
         })
+    }
+    fn block_meta(state_id: u32) -> Option<marrow.BlockMeta> {
+        if state_id == 47 {
+            let h = known_target_hash(CHEST)
+            return .Some(marrow.BlockMeta {
+                block_hash: h, block_item_hash: h, clone_item_hash: h,
+                fluid_hash: 0, fluid_bucket_hash: 0, host_state_id: 47,
+                light_emission: 0, flags: 0, map_color_id: 0,
+            })
+        }
+        marrow.WorldRead.block_meta(state_id)
     }
     fn player_may_interact(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> bool {
         let allowed = marrow.WorldRead.player_may_interact(player_id, dim, x, y, z)

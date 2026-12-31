@@ -57,14 +57,14 @@ pub fn on_net_c2s() needs { marrow.Core, marrow.Net } {
     }
 }
 
-pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.WorldRead, marrow.Net } {
+pub fn sync_carry_key(from_tick: bool) needs { marrow.Core, marrow.Input, marrow.WorldRead, marrow.Net } {
     let down = marrow.Input.keybind_down(carry_key())
     if !down && marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0 { return }
     let .Some(l) = marrow.state_claim_client<Views>(views) else { return }
     defer marrow.state_release<Views>(move l)
     sync_level(mut l.value, marrow.WorldRead.world_identity())
     if l.value.held == down {
-        if !down { return }
+        if !down || !from_tick { return }
         l.value.renew += 1
         if l.value.renew < 40 { return }
     }
@@ -72,4 +72,8 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.WorldRead, mar
         l.value.held = down
         l.value.renew = 0
     }
+}
+
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.WorldRead, marrow.Net } {
+    sync_carry_key(true)
 }

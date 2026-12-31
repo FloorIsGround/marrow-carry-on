@@ -3,20 +3,29 @@ namespace carryon
 // Only a bounded synchronous server call ever holds the bytes. Neither the
 // persistent mod state nor the network contains a second inventory.
 pub const NBT_LIMIT: u64 = 32768
+pub const MAX_SLOTS: u32 = 54
 pub const WRITE_FLAGS: u32 = marrow.SET_BLOCK_UPDATE_CLIENTS | marrow.SET_BLOCK_KNOWN_SHAPE
     | marrow.SET_BLOCK_SUPPRESS_DROPS | marrow.SET_BLOCK_SKIP_BE_SIDEEFFECTS | marrow.SET_BLOCK_SKIP_ON_PLACE
 
 pub fn plain_state(kind: u8, id: u32) -> bool needs { marrow.WorldRead } {
     if !container(kind) || id == 0 { return false }
     let .Some(meta) = marrow.WorldRead.block_meta(id) else { return false }
-    if meta.block_hash != prim.id_hash_full(target_name(kind)) || meta.fluid_hash != 0 { return false }
+    if meta.fluid_hash != 0 { return false }
+    if kind == GENERIC_CONTAINER {
+        return !property(id, "waterlogged", "true")
+            && !property(id, "type", "left")
+            && !property(id, "type", "right")
+            && !property(id, "open", "true")
+            && !property(id, "lit", "true")
+    }
+    if meta.block_hash != known_target_hash(kind) { return false }
     if chest(kind) {
         return property(id, "type", "single") && property(id, "waterlogged", "false")
     }
     if kind == BARREL { return property(id, "open", "false") }
     if kind == DISPENSER || kind == DROPPER { return property(id, "triggered", "false") }
     if kind == HOPPER { return property(id, "enabled", "true") }
-    if kind >= SHULKER_BOX { return true }
+    if kind >= SHULKER_BOX && kind <= BLACK_SHULKER_BOX { return true }
     property(id, "lit", "false")
 }
 
@@ -27,16 +36,18 @@ pub fn property(id: u32, key: str, value: str) -> bool needs { marrow.WorldRead 
         && std.bytes.eq(scratch[0..n.to_u64()], value)
 }
 
+// Block locked containers so Adventure-mode locks cannot be bypassed, while
+// permitting unopened village/dungeon LootTable chests to move cleanly with
+// their loot table intact.
 priv fn guarded_nbt(doc: nbt.NbtDoc, root: u32) -> bool {
-    for field in ["LootTable", "LootTableSeed", "Lock", "lock", "loot_table",
-                  "minecraft:lock", "minecraft:container_loot", "minecraft:block_entity_data"] {
+    for field in ["Lock", "lock", "minecraft:lock", "minecraft:block_entity_data"] {
         if doc.get_field(root, field) is .Some(_) { return true }
     }
     false
 }
 
-pub fn payload_slots(kind: u8, data: [u8]) -> Option<u32> {
-    if !container(kind) || data.len() < 4 || data.len() > NBT_LIMIT { return .None }
+pub fn payload_slots_n(kind: u8, size: u32, data: [u8]) -> Option<u32> {
+    if !container(kind) || size == 0 || size > MAX_SLOTS || data.len() < 4 || data.len() > NBT_LIMIT { return .None }
     let doc = try { nbt.decode_nbt(data, 32, 4096)? } catch {
         nbt.NbtError.Truncated | nbt.NbtError.UnknownTag | nbt.NbtError.MaxDepth | nbt.NbtError.MaxNodes
         | nbt.NbtError.BadCompression | nbt.NbtError.BadChecksum | nbt.NbtError.BadUtf8
@@ -62,16 +73,15 @@ pub fn payload_slots(kind: u8, data: [u8]) -> Option<u32> {
     }
     let .Some(items) = doc.get_field(root, "Items") else { return .Some(0) }
     if doc.tag_of(items) != nbt.TAG_LIST { return .None }
-    let size = capacity(kind)
     let n = doc.list_len(items)
     if n > size { return .None }
-    let slots = 0u32
+    let slots = 0u64
     for i in 0u32..n {
         let .Some(item) = doc.list_at(items, i) else { return .None }
         let .Some(slot) = doc.get_field(item, "Slot") else { return .None }
         let .Some(j) = doc.as_i64(slot) else { return .None }
-        if j < 0 || j >= size.to_i64() || (slots & (1u32 << j.to_u32())) != 0 { return .None }
-        slots |= 1u32 << j.to_u32()
+        if j < 0 || j >= size.to_i64() || (slots & (1u64 << j.to_u64())) != 0 { return .None }
+        slots |= 1u64 << j.to_u64()
         let .Some(id) = doc.get_field(item, "id") else { return .None }
         let .Some(name) = doc.as_str_bytes(id) else { return .None }
         if name.len() == 0 || std.bytes.eq(name, "minecraft:air") { return .None }
@@ -83,33 +93,20 @@ pub fn payload_slots(kind: u8, data: [u8]) -> Option<u32> {
     .Some(n)
 }
 
+pub fn payload_slots(kind: u8, data: [u8]) -> Option<u32> {
+    payload_slots_n(kind, capacity(kind), data)
+}
+
 pub fn solid_support(pid: u32, p: Cell) -> bool needs { marrow.WorldRead } {
     let .Some(id) = mirrored(pid, p) else { return false }
     if id == 0 { return false }
     let facts = [marrow.block_facts_empty(); 1]
     if marrow.WorldRead.block_facts([id], mut facts) != 1 { return false }
-    let bad = marrow.BLOCK_ENTITY | marrow.BLOCK_FALLS | marrow.BLOCK_FLUID_ANY
-        | marrow.BLOCK_REPLACEABLE | marrow.BLOCK_SIGNAL_SOURCE
-    let must = marrow.BLOCK_STURDY_UP | marrow.BLOCK_FULL_CUBE
-    if (facts[0].flags & (bad | must)) != must { return false }
+    let bad = marrow.BLOCK_FLUID_ANY | marrow.BLOCK_REPLACEABLE
+    if (facts[0].flags & bad) != 0 { return false }
+    if (facts[0].flags & (marrow.BLOCK_STURDY_UP | marrow.BLOCK_FULL_CUBE)) == 0 { return false }
     let .Some(meta) = marrow.WorldRead.block_meta(id) else { return false }
     meta.block_hash != prim.id_hash_full("minecraft:magma_block")
-}
-
-// Restrict the transfer to stable sites. This also excludes connected chests,
-// hoppers, attached torches, fluids, gravity blocks and loaded redstone devices.
-pub fn stable_site(pid: u32, p: Cell, leaving: Option<Cell>) -> bool needs { marrow.WorldRead } {
-    for face in 0u8..6u8 {
-        let .Some(q) = p.offset(face) else { return false }
-        let .Some(id) = mirrored(pid, q) else { return false }
-        if id == 0 && face != prim.FACE_DOWN { continue }
-        if face >= prim.FACE_NORTH && leaving == .Some(q) { continue }
-        if face == prim.FACE_UP || !solid_support(pid, q)
-            || marrow.WorldRead.redstone_signal(q.dim, q.x, q.y, q.z, prim.FACE_NONE) != (0u8, 0u8) {
-            return false
-        }
-    }
-    true
 }
 
 priv fn read_payload(p: Cell, mut data: [u8]) -> u64 needs { marrow.WorldRead } {
@@ -122,19 +119,42 @@ pub fn block_fingerprint(data: [u8]) -> (u64, u64) {
     (data.len(), std.hash.xxh64(data, 0))
 }
 
-// Read the host's live container identity before serialization. In particular,
-// a viewer (including a remotely opened menu) must not retain a slot reference.
-pub fn container_ready(c: Cargo) -> bool needs { marrow.WorldRead } {
-    let p = c.source
-    let loot = [0u8; 1]
-    let .Some(info) = marrow.WorldRead.container_info(p.dim, p.x, p.y, p.z, c.player, mut loot) else { return false }
-    let forbidden = marrow.CONTAINER_FLAG_HAS_LOOT_TABLE | marrow.CONTAINER_FLAG_LOCKED
-        | marrow.CONTAINER_FLAG_IS_DOUBLE | marrow.CONTAINER_FLAG_IN_USE
-    info.loot_table_len == 0 && (info.flags & forbidden) == 0
-        && (info.flags & marrow.CONTAINER_FLAG_CAN_OPEN) != 0 && info.slot_count == capacity(c.kind)
+@derive(Copy, Eq)
+pub enum ContainerDeny {
+    None,
+    NotContainer,
+    DoubleChest,
+    Locked,
+    InUse,
+    InvalidState,
 }
 
-priv fn capacity(kind: u8) -> u32 {
+// Read the host's live container identity before serialization. In particular,
+// a viewer (including a remotely opened menu) must not retain a slot reference.
+pub fn inspect_container_ready(c: Cargo) -> (Option<u32>, ContainerDeny) needs { marrow.WorldRead } {
+    let p = c.source
+    let loot = [0u8; 1]
+    let .Some(info) = marrow.WorldRead.container_info(p.dim, p.x, p.y, p.z, c.player, mut loot) else {
+        return (.None, .NotContainer)
+    }
+    if (info.flags & marrow.CONTAINER_FLAG_IS_DOUBLE) != 0 { return (.None, .DoubleChest) }
+    if (info.flags & marrow.CONTAINER_FLAG_LOCKED) != 0 { return (.None, .Locked) }
+    if (info.flags & marrow.CONTAINER_FLAG_IN_USE) != 0 { return (.None, .InUse) }
+    if (info.flags & marrow.CONTAINER_FLAG_CAN_OPEN) == 0 { return (.None, .Locked) }
+    if c.kind == GENERIC_CONTAINER {
+        if info.slot_count == 0 || info.slot_count > MAX_SLOTS { return (.None, .InvalidState) }
+        return (.Some(info.slot_count), .None)
+    }
+    if info.slot_count != capacity(c.kind) { return (.None, .InvalidState) }
+    (.Some(info.slot_count), .None)
+}
+
+pub fn container_ready(c: Cargo) -> bool needs { marrow.WorldRead } {
+    let (slots, _) = inspect_container_ready(c)
+    slots is .Some(_)
+}
+
+pub fn capacity(kind: u8) -> u32 {
     match kind {
         FURNACE | SMOKER | BLAST_FURNACE => 3,
         HOPPER => 5,
@@ -146,9 +166,9 @@ priv fn capacity(kind: u8) -> u32 {
 // Byte equality checks all serialized fields. Also compare each live stack
 // directly, including its interned component set. This catches a codec
 // omitting a live stack from both snapshots.
-priv fn same_stacks(src: Cell, dst: Cell, kind: u8, occupied: u32) -> bool needs { marrow.WorldRead } {
+priv fn same_stacks(src: Cell, dst: Cell, slot_count: u32, occupied: u32) -> bool needs { marrow.WorldRead } {
     let seen = 0u32
-    for i in 0u32..capacity(kind) {
+    for i in 0u32..slot_count {
         let a = marrow.WorldRead.container_slot_get(src.dim, src.x, src.y, src.z, i.to_u16())
         let b = marrow.WorldRead.container_slot_get(dst.dim, dst.x, dst.y, dst.z, i.to_u16())
         if a != b || a.amount < 0 || a.amount > 99 || (a.key.bits == 0) != (a.amount == 0) { return false }
@@ -157,15 +177,28 @@ priv fn same_stacks(src: Cell, dst: Cell, kind: u8, occupied: u32) -> bool needs
     seen == occupied
 }
 
-pub fn eligible_container(c: Cargo, mut data: [u8]) -> Option<u64> needs { marrow.WorldRead } {
+pub fn eligible_container_checked(c: Cargo, mut data: [u8]) -> (Option<(u64, u32)>, ContainerDeny) needs { marrow.WorldRead } {
     let p = c.source
-    if !c.valid() || animal(c.kind) || mirrored(c.player, p) != .Some(c.state)
-        || !plain_state(c.kind, c.state) || !stable_site(c.player, p, .None) || !container_ready(c) { return .None }
-    let .Some(info) = marrow.WorldRead.block_destroy_info(c.player, p.dim, p.x, p.y, p.z) else { return .None }
-    if info.nonpositive || info.restricted || info.state_id != c.state { return .None }
+    if !c.valid() || animal(c.kind) || mirrored(c.player, p) != .Some(c.state) {
+        return (.None, .InvalidState)
+    }
+    if !plain_state(c.kind, c.state) {
+        if chest(c.kind) && !property(c.state, "type", "single") {
+            return (.None, .DoubleChest)
+        }
+        return (.None, .InvalidState)
+    }
+    let (ready, deny) = inspect_container_ready(c)
+    let .Some(slot_count) = ready else { return (.None, deny) }
+    let .Some(info) = marrow.WorldRead.block_destroy_info(c.player, p.dim, p.x, p.y, p.z) else {
+        return (.None, .InvalidState)
+    }
+    if info.nonpositive || info.restricted || info.state_id != c.state { return (.None, .InvalidState) }
     let n = read_payload(p, mut data)
-    if n == 0 || payload_slots(c.kind, data[0..n]) is .None { return .None }
-    .Some(n)
+    if n == 0 || payload_slots_n(c.kind, slot_count, data[0..n]) is .None {
+        return (.None, .InvalidState)
+    }
+    (.Some((n, slot_count)), .None)
 }
 
 pub fn set_at(p: Cell, state: u32) -> bool needs { marrow.WorldWrite } {
@@ -202,17 +235,18 @@ priv fn discard_staging(c: Cargo, p: Cell, placed_state: u32, blank: [u8], mut c
     }
 }
 
-// Both cells share one LevelChunk save. Revalidate at the last possible
-// moment, install an empty shell, verify the complete payload at both ends,
-// then retire the original. The caller allocates all large buffers up front.
-pub fn commit_container(c: Cargo, dst: Cell, next: u32, data: [u8], mut check: [u8]) -> bool
+// Revalidate at the last possible moment, install an empty shell, verify the
+// complete payload at both ends, then retire the original. Works across any
+// loaded chunks in the same dimension.
+pub fn commit_container_n(c: Cargo, dst: Cell, next: u32, slot_count: u32, data: [u8], mut check: [u8]) -> bool
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let src = c.source
-    if !c.valid() || animal(c.kind) || src == dst || !same_chunk(src, dst) || !dst.valid() || next == 0
+    if !c.valid() || animal(c.kind) || src == dst || src.dim != dst.dim || !dst.valid() || next == 0
+        || !loaded(src) || !loaded(dst)
         || data.len() < 4 || data.len() > NBT_LIMIT || check.len() < data.len()
         || live(c.player, src) != .Some(c.state) || live(c.player, dst) != .Some(0)
         || !equals_payload(src, data, mut check) { return false }
-    let .Some(count) = payload_slots(c.kind, data) else { return false }
+    let .Some(count) = payload_slots_n(c.kind, slot_count, data) else { return false }
     let initial = [0u8; 512]
     let placed = set_at(dst, next)
     let shell = live(c.player, dst)
@@ -221,7 +255,7 @@ pub fn commit_container(c: Cargo, dst: Cell, next: u32, data: [u8], mut check: [
         return false
     }
     let m = read_payload(dst, mut initial)
-    if m == 0 || m > check.len() || payload_slots(c.kind, initial[0..m]) != .Some(0) {
+    if m == 0 || m > check.len() || payload_slots_n(c.kind, slot_count, initial[0..m]) != .Some(0) {
         discard_staging(c, dst, next, [], mut check)
         return false
     }
@@ -229,7 +263,7 @@ pub fn commit_container(c: Cargo, dst: Cell, next: u32, data: [u8], mut check: [
         marrow.BE_NBT_INCLUDE_COMPONENTS, data)
     if applied && equals_payload(dst, data, mut check) && live(c.player, dst) == .Some(next)
         && live(c.player, src) == .Some(c.state) && equals_payload(src, data, mut check)
-        && same_stacks(src, dst, c.kind, count) {
+        && same_stacks(src, dst, slot_count, count) {
         let ack = set_at(src, 0)
         let after = live(c.player, src)
         if after == .Some(0) { return true }
@@ -246,6 +280,11 @@ pub fn commit_container(c: Cargo, dst: Cell, next: u32, data: [u8], mut check: [
     false
 }
 
+pub fn commit_container(c: Cargo, dst: Cell, next: u32, data: [u8], mut check: [u8]) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    commit_container_n(c, dst, next, capacity(c.kind), data, mut check)
+}
+
 @derive(Copy)
 pub enum Placement {
     Blocked,
@@ -257,12 +296,14 @@ pub fn place_container(h: Hold, dst: Cell, face: u8) -> Placement
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let c = h.load
     let pid = c.player
-    if !same_chunk(c.source, dst) || c.source == dst || !uncontested(false) || !allowed_type(c.kind)
-        || mirrored(pid, dst) != .Some(0) || !stable_site(pid, dst, .Some(c.source)) || !free_volume(dst, 0.999, 0) { return .Blocked }
+    let .Some(src_meta) = marrow.WorldRead.block_meta(c.state) else { return .Changed }
+    if c.source.dim != dst.dim || c.source == dst || !loaded(c.source) || !loaded(dst)
+        || !uncontested(false) || !allowed_target_hash(src_meta.block_hash, false)
+        || mirrored(pid, dst) != .Some(0) || !free_volume(dst, 0.999, 0) { return .Blocked }
     let .Some(next) = marrow.WorldRead.block_placement_state(pid, dst.dim, dst.x, dst.y, dst.z, face,
-        0.5, 0.5, 0.5, prim.id_hash_full(target_name(c.kind))) else { return .Blocked }
-    // Vanilla may propose half a chest beside the reserved source. All
-    // other adjacent block entities were ruled out by stable_site.
+        0.5, 0.5, 0.5, c.target_hash) else { return .Blocked }
+    // Keep chests single when setting down beside another chest so we never
+    // accidentally mutate a neighboring chest into a double chest.
     if chest(c.kind) && !property(next, "type", "single") {
         let .Some(single) = marrow.WorldRead.block_state_with(next, "type", "single") else { return .Blocked }
         next = single
@@ -273,8 +314,9 @@ pub fn place_container(h: Hold, dst: Cell, face: u8) -> Placement
         return .Blocked
     }
     let data = Vec.filled<u8>(NBT_LIMIT, 0)
-    let .Some(n) = eligible_container(c, mut data.view_of_mut()) else { return .Changed }
+    let (elig, _) = eligible_container_checked(c, mut data.view_of_mut())
+    let .Some((n, slot_count)) = elig else { return .Changed }
     if block_fingerprint(data.view_of()[0..n]) != h.identity { return .Changed }
     let check = Vec.filled<u8>(NBT_LIMIT, 0)
-    if commit_container(c, dst, next, data.view_of()[0..n], mut check.view_of_mut()) { .Moved } else { .Changed }
+    if commit_container_n(c, dst, next, slot_count, data.view_of()[0..n], mut check.view_of_mut()) { .Moved } else { .Changed }
 }

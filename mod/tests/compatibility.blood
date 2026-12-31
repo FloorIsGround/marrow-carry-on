@@ -27,10 +27,12 @@ priv const EXTRA_MOD: u32 = 32
 priv const DUPLICATE_SLOT: u32 = 64
 priv const TRUNCATED: u32 = 128
 
-priv layer Companions(mask: u32, config: str): marrow.Core needs { marrow.Core } {
+priv layer Companions(mask: u32, config: str, require: str): marrow.Core needs { marrow.Core } {
     fn self_mod_slot() -> u32 { 0 }
     fn cfg_get_str(key: str, fallback: str) -> str {
-        if key == "carryon.reviewed_handlers" { config.clone() } else { fallback.clone() }
+        if key == "carryon.reviewed_handlers" { config.clone() }
+        else if key == "carryon.require_reviewed_handlers" { require.clone() }
+        else { fallback.clone() }
     }
     fn mod_count() -> u32 { if (mask & EXTRA_MOD) != 0 { 3 } else { 2 } }
     fn mod_meta(slot: u32) -> marrow.ModInfo {
@@ -47,7 +49,7 @@ priv layer Companions(mask: u32, config: str): marrow.Core needs { marrow.Core }
     fn mod_catalog(mut out: [u8]) -> i64 {
         if (mask & MISSING_META) != 0 { return -1 }
         let records = Vec.new<manifest.CatalogRecord>()
-        let me = manifest.catalog_record_minimal("carryon", "", "0.1.0")
+        let me = manifest.catalog_record_minimal("carryon", "", "0.1.2")
         me.slot = 0
         records.push(move me)
         let counter = manifest.catalog_record_minimal("counter", "", "0.1.0")
@@ -66,23 +68,29 @@ priv layer Companions(mask: u32, config: str): marrow.Core needs { marrow.Core }
     ..
 }
 
-test "an operator pin never grants access to another handler or a disabled slot" {
+test "modpacks work by default and opt-in strict pins enforce exact handler matches" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     provide { marrow.SimHost(sim) } {
+        // Default: companion mods do not disable Carry On.
+        provide { Companions(0, "", "") } {
+            assert uncontested(false)
+            assert uncontested(true)
+        }
+        // Opt-in strict mode with exact pins enforces every catalog invariant.
         for i in 0u32..256u32 {
-            provide { Companions(i, "counter@0.1.0") } {
+            provide { Companions(i, "counter@0.1.0", "true") } {
                 assert uncontested(false) == (i == 0)
                 assert uncontested(true) == (i == 0)
             }
         }
         for bad in ["", "counter@0.0.1", "other@0.1.0", "counter@*", "counter@0.1.0,other@1.0.0"] {
-            provide { Companions(0, bad) } {
+            provide { Companions(0, bad, "true") } {
                 assert !uncontested(false)
                 assert !uncontested(true)
             }
         }
-        provide { Companions(EXTRA_MOD, "counter@0.1.0,other@1.0.0") } {
+        provide { Companions(EXTRA_MOD, "counter@0.1.0,other@1.0.0", "true") } {
             assert uncontested(false)
             assert uncontested(true)
         }

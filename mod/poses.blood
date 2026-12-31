@@ -22,7 +22,7 @@ priv fn ahead(a: Anchor, up: f64, forward: f64) -> [f64; 3] {
 }
 
 pub fn lift_arms(player: ai.EntityId, c: Cargo) needs { marrow.Gpu } {
-    let small = c.baby || c.kind == CHICKEN || c.kind == RABBIT
+    let small = c.baby || c.kind == CHICKEN || c.kind == RABBIT || c.kind == CAT
     let incline = if c.kind == PIG && !c.baby { -1.28f32 } else if animal(c.kind) { -1.15f32 } else { -0.98f32 }
     let angle = if small { -0.35f32 } else if animal(c.kind) { -0.16f32 } else { -0.18f32 }
     let _ = marrow.entity_pose_set_rotation(player, marrow.POSE_PART_RIGHT_ARM, [incline, angle, 0.0])
@@ -32,7 +32,7 @@ pub fn lift_arms(player: ai.EntityId, c: Cargo) needs { marrow.Gpu } {
 priv fn block_instance(c: Cargo, p: [f64; 3], size: f32, rot: [f32; 4], camera: bool) -> marrow.WorldItemInstance {
     let phase = if camera { 0u16 } else { marrow.WORLD_ITEM_FLAG_ENTITY_PHASE }
     marrow.WorldItemInstance {
-        item_hash: prim.id_hash_full(target_name(c.kind)), meta_id: 0, display_ctx: marrow.ITEM_DISPLAY_NONE,
+        item_hash: c.target_hash, meta_id: 0, display_ctx: marrow.ITEM_DISPLAY_NONE,
         space: if camera { marrow.WORLD_ITEM_SPACE_CAMERA } else { marrow.WORLD_ITEM_SPACE_WORLD },
         block_light: 0, sky_light: 0, pos: p, quat: rot, scale: [size; 3],
         flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | phase, pad: 0,
@@ -57,6 +57,13 @@ pub fn appearance(c: Cargo) -> str {
     if !valid_variant(c.kind, v) { return "" }
     let age = if c.baby { -24000i32 } else { 0i32 }
     match c.kind {
+        GENERIC_MOB => {
+            if c.baby { "{Age:-24000}" } else { "" }
+        },
+        CAT => {
+            let coat = cat_coat(v)
+            if coat.is_empty() { "" } else { "{Age:${age},variant:'minecraft:${coat}'}" }
+        },
         SHEEP => {
             let color = (v & 15u8).to_u32()
             let cut = (v >> 4u8).to_u32()
@@ -87,21 +94,22 @@ pub fn appearance(c: Cargo) -> str {
 pub fn animal_size(c: Cargo) -> f32 {
     if c.baby {
         return match c.kind {
-            RABBIT => 0.67, CHICKEN => 1.18, GOAT => 0.96, _ => 1.0,
+            RABBIT => 0.67, CHICKEN => 1.18, GOAT => 0.96, CAT => 0.85, GENERIC_MOB => 0.85, _ => 1.0,
         }
     }
     match c.kind {
         PIG => 0.75, GOAT => 0.68, SHEEP => 0.69,
-        COW => 0.68, MOOSHROOM => 0.63, CHICKEN => 0.77, RABBIT => 0.55, _ => 1.0,
+        COW => 0.68, MOOSHROOM => 0.63, CHICKEN => 0.77, RABBIT => 0.55,
+        CAT => 0.72, GENERIC_MOB => 0.68, _ => 1.0,
     }
 }
 
 pub fn carried_animal(c: Cargo, a: Anchor) -> marrow.WorldEntityInstance {
-    let small = c.baby || c.kind == CHICKEN || c.kind == RABBIT
-    let y = if c.kind == PIG && !c.baby { 0.715f64 } else if c.kind == CHICKEN && !c.baby { 0.765f64 } else { 0.73f64 }
+    let small = c.baby || c.kind == CHICKEN || c.kind == RABBIT || c.kind == CAT
+    let y = if c.kind == PIG && !c.baby { 0.715f64 } else if (c.kind == CHICKEN || c.kind == CAT) && !c.baby { 0.765f64 } else { 0.73f64 }
     let p = ahead(a, y, if small { 0.49f64 } else { 0.55f64 })
     marrow.WorldEntityInstance {
-        type_hash: prim.id_hash_full(target_name(c.kind)), pos: p,
+        type_hash: c.target_hash, pos: p,
         yaw_deg: -a.yaw, pitch_deg: 0.0, scale: animal_size(c), flags: 0,
     }
 }
@@ -123,9 +131,11 @@ priv fn frame_animal(c: Cargo) -> Framing {
         return match c.kind {
             CHICKEN => framing(1.20, 0.57, 0.20, 0.34),
             RABBIT => framing(0.74, 0.60, 0.18, 0.44),
+            CAT => framing(0.88, 0.62, 0.22, 0.40),
             GOAT => framing(1.0, 0.82, 0.27, 0.42),
             COW | MOOSHROOM => framing(1.0, 0.95, 0.28, 0.40),
             SHEEP => framing(1.0, 0.835, 0.26, 0.38),
+            GENERIC_MOB => framing(0.92, 0.74, 0.25, 0.40),
             _ => framing(1.0, 0.645, 0.24, 0.47),
         }
     }
@@ -133,9 +143,11 @@ priv fn frame_animal(c: Cargo) -> Framing {
         PIG => framing(0.852, 0.852, 0.47, 0.39),
         CHICKEN => framing(1.0, 0.95, 0.27, 0.31),
         RABBIT => framing(0.76, 0.87, 0.27, 0.54),
+        CAT => framing(0.84, 0.78, 0.34, 0.40),
         GOAT => framing(0.74, 1.23, 0.45, 0.43),
         COW => framing(0.77, 1.18, 0.48, 0.33),
         MOOSHROOM => framing(0.73, 1.40, 0.48, 0.40),
+        GENERIC_MOB => framing(0.78, 0.85, 0.40, 0.38),
         _ => framing(0.78, 1.13, 0.48, 0.37),
     }
 }
@@ -147,10 +159,7 @@ pub fn held_animal(c: Cargo, cam: marrow.CameraPose, state: marrow.CameraState) 
     // near plane and an adjacent wall. Keep its back in roughly the same
     // portion of the viewport as the vertical field of view changes.
     let k = 0.70021 / std.f64.tan(fov * DEG * 0.5)
-    // The near plane cuts through broad backs at high FOV. Small mobs
-    // fit farther from the eye without reaching the wall. Leave larger
-    // models room for their heads and move their rear face clear instead.
-    let small = c.baby || c.kind == RABBIT || c.kind == CHICKEN
+    let small = c.baby || c.kind == RABBIT || c.kind == CHICKEN || c.kind == CAT
     let bound = if small { 0.260f64 } else { 0.204f64 }
     let r = std.num.clamp<f64>(0.18 / k, 0.105, bound)
     let gap = model.gap * k
@@ -161,7 +170,7 @@ pub fn held_animal(c: Cargo, cam: marrow.CameraPose, state: marrow.CameraState) 
     let p = [cam.x + r * (f.x * distance + d.x * model.down), cam.y + r * (f.y * distance + d.y * model.down),
              cam.z + r * (f.z * distance + d.z * model.down)]
     marrow.WorldEntityInstance {
-        type_hash: prim.id_hash_full(target_name(c.kind)), pos: p,
+        type_hash: c.target_hash, pos: p,
         yaw_deg: -cam.yaw, pitch_deg: cam.pitch, scale: model.scale * r.to_f32(), flags: 0,
     }
 }

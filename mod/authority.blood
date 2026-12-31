@@ -1,12 +1,24 @@
 namespace carryon
 
-pub fn allowed_type(kind: u8) -> bool needs { marrow.Data } {
-    let id = target_name(kind)
-    if id.is_empty() { return false }
-    let group = if animal(kind) { marrow.TAG_KIND_ENTITY_TYPE } else { marrow.TAG_KIND_BLOCK }
-    let entry = prim.id_hash_full(id)
+pub fn blocked_mob_hash(hash: u64) -> bool {
+    hash == prim.id_hash_full("minecraft:ender_dragon")
+        || hash == prim.id_hash_full("minecraft:wither")
+        || hash == prim.id_hash_full("minecraft:warden")
+        || hash == prim.id_hash_full("minecraft:elder_guardian")
+        || hash == prim.id_hash_full("minecraft:armor_stand")
+        || hash == prim.id_hash_full("minecraft:shulker")
+        || hash == prim.id_hash_full("minecraft:phantom")
+        || hash == prim.id_hash_full("minecraft:vex")
+        || hash == prim.id_hash_full("minecraft:creaking")
+        || hash == prim.id_hash_full("minecraft:breeze")
+}
+
+pub fn allowed_target_hash(hash: u64, is_mob: bool) -> bool needs { marrow.Data } {
+    if hash == 0 { return false }
+    if is_mob && blocked_mob_hash(hash) { return false }
+    let group = if is_mob { marrow.TAG_KIND_ENTITY_TYPE } else { marrow.TAG_KIND_BLOCK }
     let buf = [0u8; 4096]
-    let n = marrow.Data.entry_tags(group, entry, mut buf)
+    let n = marrow.Data.entry_tags(group, hash, mut buf)
     if n < 0 || n.to_u64() > buf.len() { return false }
     let tags = try { std.text.from_utf8_slice(buf[0..n.to_u64()])? } catch { std.Malformed { .. } => return false }
     for tag in tags.split("\n") {
@@ -17,9 +29,13 @@ pub fn allowed_type(kind: u8) -> bool needs { marrow.Data } {
     true
 }
 
+pub fn allowed_type(kind: u8) -> bool needs { marrow.Data } {
+    allowed_target_hash(known_target_hash(kind), animal(kind))
+}
+
 pub fn kind_for(hash: u64, is_mob: bool) -> u8 {
     let lo = if is_mob { PIG } else { CHEST }
-    let hi = if is_mob { GOAT } else { BLACK_SHULKER_BOX }
+    let hi = if is_mob { CAT } else { BLACK_SHULKER_BOX }
     for k in lo..(hi + 1u8) {
         if hash == prim.id_hash_full(target_name(k)) { return k }
     }
