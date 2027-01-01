@@ -39,6 +39,7 @@ ONE_PLAYER = {
     "bulk": containers.bulk,
     "sections": containers.sections,
     "empty": containers.empty,
+    "double-chest": containers.double_chest,
     "menu": containers.menu,
     "denied": lambda s: containers.menu(s, deny_first=True),
     "claims": compatibility.claims,

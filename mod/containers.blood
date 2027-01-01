@@ -41,23 +41,80 @@ pub fn property(id: u32, key: str, value: str) -> bool needs { marrow.WorldRead 
         && std.bytes.eq(scratch[0..n.to_u64()], value)
 }
 
+// Pure horizontal face and chest-orientation helpers matching vanilla
+// Minecraft's Direction and ChestBlock geometry.
+pub fn horizontal_face(face: u8) -> bool {
+    face == prim.FACE_NORTH || face == prim.FACE_SOUTH
+        || face == prim.FACE_EAST || face == prim.FACE_WEST
+}
+
+pub fn opposite_face(face: u8) -> u8 {
+    match face {
+        prim.FACE_DOWN => prim.FACE_UP,
+        prim.FACE_UP => prim.FACE_DOWN,
+        prim.FACE_NORTH => prim.FACE_SOUTH,
+        prim.FACE_SOUTH => prim.FACE_NORTH,
+        prim.FACE_WEST => prim.FACE_EAST,
+        prim.FACE_EAST => prim.FACE_WEST,
+        _ => prim.FACE_NONE,
+    }
+}
+
+pub fn clockwise_face(face: u8) -> u8 {
+    match face {
+        prim.FACE_NORTH => prim.FACE_EAST,
+        prim.FACE_EAST => prim.FACE_SOUTH,
+        prim.FACE_SOUTH => prim.FACE_WEST,
+        prim.FACE_WEST => prim.FACE_NORTH,
+        _ => prim.FACE_NONE,
+    }
+}
+
+pub fn counter_clockwise_face(face: u8) -> u8 {
+    match face {
+        prim.FACE_NORTH => prim.FACE_WEST,
+        prim.FACE_WEST => prim.FACE_SOUTH,
+        prim.FACE_SOUTH => prim.FACE_EAST,
+        prim.FACE_EAST => prim.FACE_NORTH,
+        _ => prim.FACE_NONE,
+    }
+}
+
+pub fn face_name(face: u8) -> str {
+    match face {
+        prim.FACE_NORTH => "north",
+        prim.FACE_SOUTH => "south",
+        prim.FACE_EAST => "east",
+        prim.FACE_WEST => "west",
+        _ => "",
+    }
+}
+
+pub fn chest_facing(id: u32) -> Option<u8> needs { marrow.WorldRead } {
+    if property(id, "facing", "north") { return .Some(prim.FACE_NORTH) }
+    if property(id, "facing", "south") { return .Some(prim.FACE_SOUTH) }
+    if property(id, "facing", "east") { return .Some(prim.FACE_EAST) }
+    if property(id, "facing", "west") { return .Some(prim.FACE_WEST) }
+    .None
+}
+
+// Identifies any double-chest-capable chest state: vanilla chest, trapped chest,
+// copper chest variants, or compatible modded ChestBlock with `type` + `facing`.
+pub fn chest_block(kind: u8, id: u32) -> bool needs { marrow.WorldRead } {
+    if chest(kind) { return true }
+    if kind != GENERIC_CONTAINER { return false }
+    (property(id, "type", "single") || property(id, "type", "left") || property(id, "type", "right"))
+        && chest_facing(id) is .Some(_)
+}
+
 // Resolves the adjacent partner half of a vanilla double chest (left/right).
 // Vanilla ChestBlock.getConnectedDirection: LEFT -> facing.getClockWise(), RIGHT -> facing.getCounterClockWise().
 pub fn double_chest_partner(p: Cell, id: u32) -> Option<(Cell, str)> needs { marrow.WorldRead } {
     let is_left = property(id, "type", "left")
     let is_right = !is_left && property(id, "type", "right")
     if !is_left && !is_right { return .None }
-    let face: u8 = if property(id, "facing", "north") {
-        if is_left { prim.FACE_EAST } else { prim.FACE_WEST }
-    } else if property(id, "facing", "south") {
-        if is_left { prim.FACE_WEST } else { prim.FACE_EAST }
-    } else if property(id, "facing", "east") {
-        if is_left { prim.FACE_SOUTH } else { prim.FACE_NORTH }
-    } else if property(id, "facing", "west") {
-        if is_left { prim.FACE_NORTH } else { prim.FACE_SOUTH }
-    } else {
-        return .None
-    }
+    let .Some(facing) = chest_facing(id) else { return .None }
+    let face = if is_left { clockwise_face(facing) } else { counter_clockwise_face(facing) }
     let .Some(partner) = p.offset(face) else { return .None }
     .Some((partner, if is_left { "right" } else { "left" }))
 }
@@ -160,10 +217,13 @@ pub fn inspect_container_ready(c: Cargo) -> (Option<u32>, ContainerDeny) needs {
     if (info.flags & marrow.CONTAINER_FLAG_LOCKED) != 0 { return (.None, .Locked) }
     if (info.flags & marrow.CONTAINER_FLAG_IN_USE) != 0 { return (.None, .InUse) }
     if (info.flags & marrow.CONTAINER_FLAG_CAN_OPEN) == 0 { return (.None, .Locked) }
-    // For a double chest, container_info reports 54 (combined) while each half's
-    // individual ChestBlockEntity holds 27 slots.
-    if chest(c.kind) && (info.flags & marrow.CONTAINER_FLAG_IS_DOUBLE) != 0 {
-        return (.Some(27), .None)
+    // For a double chest, container_info reports combined slots (e.g. 54) while
+    // each half's individual ChestBlockEntity holds half (e.g. 27 slots).
+    if chest_block(c.kind, c.state) && (info.flags & marrow.CONTAINER_FLAG_IS_DOUBLE) != 0 {
+        let half = info.slot_count / 2u32
+        if half == 0 || half > MAX_SLOTS { return (.None, .InvalidState) }
+        if c.kind != GENERIC_CONTAINER && half != capacity(c.kind) { return (.None, .InvalidState) }
+        return (.Some(half), .None)
     }
     if info.slot_count > MAX_SLOTS { return (.Some(0), .None) }
     if c.kind != GENERIC_CONTAINER && info.slot_count != capacity(c.kind) {
@@ -289,10 +349,104 @@ priv fn split_partner_chest(pid: u32, src: Cell, src_state: u32) needs { marrow.
     if p_state == 0 { return }
     let .Some(sm) = marrow.WorldRead.block_meta(src_state) else { return }
     let .Some(pm) = marrow.WorldRead.block_meta(p_state) else { return }
-    if sm.block_hash != pm.block_hash || !property(p_state, "type", expected_type) { return }
+    if sm.block_hash != pm.block_hash || !property(p_state, "type", expected_type)
+        || chest_facing(src_state) != chest_facing(p_state) { return }
     let .Some(single) = marrow.WorldRead.block_state_with(p_state, "type", "single") else { return }
     // WRITE_FLAGS preserves the partner chest's BlockEntity and all 27 items intact.
     let _ = set_at(partner, single)
+}
+
+priv fn player_sneaking(pid: u32) -> bool needs { marrow.WorldRead } {
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return false }
+    (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0
+}
+
+priv fn matching_single_chest(st: Carriers, pid: u32, partner: Cell, block_hash: u64) -> Option<(u32, u8)>
+    needs { marrow.WorldRead } {
+    if st.reserved(partner) { return .None }
+    let .Some(p_state) = live(pid, partner) else { return .None }
+    if p_state == 0 || !property(p_state, "type", "single") { return .None }
+    let .Some(pm) = marrow.WorldRead.block_meta(p_state) else { return .None }
+    if pm.block_hash != block_hash { return .None }
+    let .Some(pf) = chest_facing(p_state) else { return .None }
+    .Some((p_state, pf))
+}
+
+priv fn apply_double_chest_link(pid: u32, dst: Cell, dst_single: u32, dst_next: u32,
+                                partner: Cell, partner_single: u32, partner_next: u32) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    // WRITE_FLAGS preserves both chests' BlockEntities and inventories intact.
+    if !set_at(partner, partner_next) || live(pid, partner) != .Some(partner_next) {
+        let _ = set_at(partner, partner_single)
+        return false
+    }
+    if !set_at(dst, dst_next) || live(pid, dst) != .Some(dst_next) {
+        let _ = set_at(partner, partner_single)
+        let _ = set_at(dst, dst_single)
+        return false
+    }
+    true
+}
+
+// Reconnects a newly placed single chest at `dst` to a matching adjacent single
+// chest following Minecraft 26.4.1 ChestBlock.getStateForPlacement geometry:
+// 1. Clicking a horizontal side face perpendicular to a matching single chest's
+//    facing connects directly to that chest (adopting its facing), whether
+//    sneaking or setting down with a normal right-click.
+// 2. Otherwise, when not sneaking, checks clockwise then counter-clockwise
+//    neighbors for a matching single chest with the same facing (LEFT then RIGHT).
+// 3. Sneaking on a non-side face keeps the placed chest single.
+pub fn connect_double_chest(st: Carriers, pid: u32, dst: Cell, dst_single: u32, face: u8, sneaking: bool) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !property(dst_single, "type", "single") { return false }
+    let .Some(sm) = marrow.WorldRead.block_meta(dst_single) else { return false }
+    let .Some(our_facing) = chest_facing(dst_single) else { return false }
+
+    if horizontal_face(face) {
+        let to_hit = opposite_face(face)
+        if dst.offset(to_hit) is .Some(hit) {
+            if matching_single_chest(st, pid, hit, sm.block_hash) is .Some((p_state, pf)) {
+                let is_right = counter_clockwise_face(pf) == to_hit
+                let is_left = clockwise_face(pf) == to_hit
+                if is_left || is_right {
+                    let dst_type = if is_right { "right" } else { "left" }
+                    let partner_type = if is_right { "left" } else { "right" }
+                    let .Some(oriented) = marrow.WorldRead.block_state_with(dst_single, "facing", face_name(pf))
+                        else { return false }
+                    let .Some(dst_next) = marrow.WorldRead.block_state_with(oriented, "type", dst_type)
+                        else { return false }
+                    let .Some(partner_next) = marrow.WorldRead.block_state_with(p_state, "type", partner_type)
+                        else { return false }
+                    return apply_double_chest_link(pid, dst, dst_single, dst_next, hit, p_state, partner_next)
+                }
+            }
+        }
+    }
+
+    if sneaking { return false }
+
+    let cw = clockwise_face(our_facing)
+    if dst.offset(cw) is .Some(partner) {
+        if matching_single_chest(st, pid, partner, sm.block_hash) is .Some((p_state, pf)) && pf == our_facing {
+            let .Some(dst_next) = marrow.WorldRead.block_state_with(dst_single, "type", "left")
+                else { return false }
+            let .Some(partner_next) = marrow.WorldRead.block_state_with(p_state, "type", "right")
+                else { return false }
+            return apply_double_chest_link(pid, dst, dst_single, dst_next, partner, p_state, partner_next)
+        }
+    }
+
+    let ccw = counter_clockwise_face(our_facing)
+    if dst.offset(ccw) is .Some(partner) {
+        if matching_single_chest(st, pid, partner, sm.block_hash) is .Some((p_state, pf)) && pf == our_facing {
+            let .Some(dst_next) = marrow.WorldRead.block_state_with(dst_single, "type", "right")
+                else { return false }
+            let .Some(partner_next) = marrow.WorldRead.block_state_with(p_state, "type", "left")
+                else { return false }
+            return apply_double_chest_link(pid, dst, dst_single, dst_next, partner, p_state, partner_next)
+        }
+    }
+    false
 }
 
 // Plain-block move (no BlockEntity) used when `pickup_all_blocks = true`.
@@ -328,7 +482,8 @@ pub fn commit_container_n(c: Cargo, dst: Cell, next: u32, slot_count: u32, data:
     let .Some(count) = payload_slots_n(c.kind, slot_count, data) else { return false }
     // Verify individual slots only for non-double chests / containers whose
     // container_slot_get indices match their own BlockEntity's slots directly.
-    let is_double_half = chest(c.kind) && (property(c.state, "type", "left") || property(c.state, "type", "right"))
+    let is_double_half = chest_block(c.kind, c.state)
+        && (property(c.state, "type", "left") || property(c.state, "type", "right"))
     let initial = [0u8; 512]
     let placed = set_at(dst, next)
     let shell = live(c.player, dst)
@@ -379,7 +534,7 @@ pub enum Placement {
     Moved,
 }
 
-pub fn place_container_ex(h: Hold, dst: Cell, face: u8, on_death: bool) -> Placement
+pub fn place_container_for(st: Carriers, h: Hold, dst: Cell, face: u8, on_death: bool) -> Placement
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let c = h.load
     let pid = c.player
@@ -390,12 +545,25 @@ pub fn place_container_ex(h: Hold, dst: Cell, face: u8, on_death: bool) -> Place
         || mirrored(pid, dst) != .Some(0) || !free_volume(dst, 0.999, except) { return .Blocked }
     let next = match marrow.WorldRead.block_placement_state(pid, dst.dim, dst.x, dst.y, dst.z, face,
         0.5, 0.5, 0.5, c.target_hash) {
-        .Some(st) => st,
+        .Some(st_id) => st_id,
         .None => if !h.has_be || on_death { c.state } else { return .Blocked },
     }
-    // Keep chests single when setting down beside another chest so we never
-    // accidentally mutate a neighboring chest into a double chest.
-    if chest(c.kind) && !property(next, "type", "single") {
+    // Never let placement-state evaluation (e.g. CopperChestBlock oxidation merge)
+    // morph a carried block into a different block type.
+    if marrow.WorldRead.block_meta(next) is .Some(next_meta) && next_meta.block_hash != src_meta.block_hash {
+        let fallback = c.state
+        if chest_facing(next) is .Some(f) {
+            if marrow.WorldRead.block_state_with(fallback, "facing", face_name(f)) is .Some(reoriented) {
+                fallback = reoriented
+            }
+        }
+        next = fallback
+    }
+    // Stage chests as `type=single` during transfer so slot verification and
+    // rollback never touch or depend on an adjacent chest. Reconnection happens
+    // only after the carried inventory is verified and the source is retired.
+    let is_chest = chest_block(c.kind, next)
+    if is_chest && !property(next, "type", "single") {
         let .Some(single) = marrow.WorldRead.block_state_with(next, "type", "single") else { return .Blocked }
         next = single
     }
@@ -424,10 +592,22 @@ pub fn place_container_ex(h: Hold, dst: Cell, face: u8, on_death: bool) -> Place
     let .Some((n, slot_count, _)) = elig else { return .Changed }
     if block_fingerprint(data.view_of()[0..n]) != h.identity { return .Changed }
     let check = Vec.filled<u8>(NBT_LIMIT, 0)
-    if commit_container_n(c, dst, next, slot_count, data.view_of()[0..n], mut check.view_of_mut()) { .Moved } else { .Changed }
+    if commit_container_n(c, dst, next, slot_count, data.view_of()[0..n], mut check.view_of_mut()) {
+        if !on_death && is_chest {
+            let _ = connect_double_chest(st, pid, dst, next, face, player_sneaking(pid))
+        }
+        .Moved
+    } else {
+        .Changed
+    }
+}
+
+pub fn place_container_ex(h: Hold, dst: Cell, face: u8, on_death: bool) -> Placement
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    place_container_for(carriers(), h, dst, face, on_death)
 }
 
 pub fn place_container(h: Hold, dst: Cell, face: u8) -> Placement
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
-    place_container_ex(h, dst, face, false)
+    place_container_for(carriers(), h, dst, face, false)
 }

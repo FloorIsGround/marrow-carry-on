@@ -96,7 +96,7 @@ priv fn release_at(mut st: Carriers, i: u64, hit: Cell, face: u8)
             return
         }
     } else {
-        match place_container(h, dst, face) {
+        match place_container_for(st, h, dst, face, false) {
             .Blocked => {
                 notice(c.player, "carryon.notice.blocked")
                 return
@@ -303,7 +303,7 @@ priv fn try_set_down_at_death(st: Carriers, h: Hold, dim: i32, pos: marrow.Vec3d
         if !solid_support(c.player, ground) { continue }
         if animal(c.kind) {
             if place_animal(h, dst, yaw) { return true }
-        } else if place_container_ex(h, dst, prim.FACE_UP, true) is .Moved {
+        } else if place_container_for(st, h, dst, prim.FACE_UP, true) is .Moved {
             return true
         }
     }

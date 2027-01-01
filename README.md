@@ -5,7 +5,7 @@ Move a full chest across the room or take a pig back to its pen. This is an unof
 <!-- release-gallery -->
 ![A second player sees the chest held in both arms.](docs/media/carry-chest.png)
 
-[Download 0.1.3](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.3) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.4](https://github.com/FloorIsGround/marrow-carry-on/releases/tag/v0.1.4) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>
@@ -58,9 +58,9 @@ While your hands are full, you move more slowly. The weight depends on the anima
 
 ## What you can carry
 
-| Target | Supported in 0.1.3 |
+| Target | Supported in 0.1.4 |
 | --- | --- |
-| Storage & Block Entities | Single chests, **splitting double chests** (without dropping items), trapped chests, unopened village loot chests, barrels, plain/dyed shulker boxes, furnaces (including lit/active), hoppers, dispensers, droppers, beehives, jukeboxes, chiseled bookshelves, decorated pots, and compatible modded containers/machines |
+| Storage & Block Entities | Single chests, **splitting and reconnecting double chests** (preserving all items in both halves), trapped chests, copper chests, unopened village loot chests, barrels, plain/dyed shulker boxes, furnaces (including lit/active), hoppers, dispensers, droppers, beehives, jukeboxes, chiseled bookshelves, decorated pots, and compatible modded containers/machines |
 | Any Single Block (opt-in) | Set `pickup_all_blocks = "true"` in `config/carryon.bcfg` to pick up any non-unbreakable single block (skips multi-block halves like doors/beds) |
 | Animals & Mobs | All passive/neutral animals, pets (including cats with exact coat previews and your own tamed pets), farm animals, babies, villagers, and compatible modded creatures up to 1.5 × 2.0 blocks |
 | Passengers | Use a carried chicken on an unoccupied adult pig in the same chunk with room overhead |

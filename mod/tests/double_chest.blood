@@ -1,0 +1,803 @@
+namespace carryon
+
+// Comprehensive unit and SimHost tests for double-chest geometry, reconnection,
+// protection/safety invariants, copper/trapped chests, and 54-slot round trips.
+
+priv const CHEST_BASE: u32 = 100
+priv const TRAPPED_BASE: u32 = 200
+priv const COPPER_BASE: u32 = 300
+priv const OX_COPPER_BASE: u32 = 400
+
+// Encodes (block_base, facing_idx 0..4 [north,south,east,west], type_idx 0..3 [single,left,right])
+// into deterministic distinct state IDs.
+priv fn chest_sid(base: u32, facing: u8, ctype: u32) -> u32 {
+    let fi: u32 = match facing {
+        prim.FACE_NORTH => 0,
+        prim.FACE_SOUTH => 1,
+        prim.FACE_EAST => 2,
+        prim.FACE_WEST => 3,
+        _ => 0,
+    }
+    base + fi * 3 + ctype
+}
+
+priv fn register_chest_family(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, base: u32, block_id: str) {
+    let hash = prim.id_hash_full(block_id)
+    let faces = [prim.FACE_NORTH, prim.FACE_SOUTH, prim.FACE_EAST, prim.FACE_WEST]
+    let types = ["single", "left", "right"]
+    for f in faces {
+        let fname = face_name(f)
+        for ti in 0u32..3u32 {
+            let sid = chest_sid(base, f, ti)
+            let tname = types[ti.to_u64()]
+            let full = "${block_id}[facing=${fname},type=${tname},waterlogged=false]"
+            let is_def = f == prim.FACE_NORTH && ti == 0
+            marrow.sim_register_block_state(sim, sid, full, is_def,
+                marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY | marrow.BLOCK_FULL_CUBE, 2.5f32, [])
+            marrow.sim_set_block_meta(sim, sid, .Some(marrow.BlockMeta {
+                block_hash: hash,
+                block_item_hash: hash,
+                clone_item_hash: hash,
+                fluid_hash: 0u64,
+                fluid_bucket_hash: 0u64,
+                host_state_id: sid,
+                light_emission: 0u8,
+                flags: 0u8,
+                map_color_id: 0u8,
+            }))
+        }
+    }
+}
+
+priv fn register_all_chests(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    register_chest_family(sim, CHEST_BASE, "minecraft:chest")
+    register_chest_family(sim, TRAPPED_BASE, "minecraft:trapped_chest")
+    register_chest_family(sim, COPPER_BASE, "minecraft:copper_chest")
+    register_chest_family(sim, OX_COPPER_BASE, "minecraft:oxidized_copper_chest")
+}
+
+// Mirrors real MC LevelChunk.setBlockState semantics:
+// - `block_destroy_info` resolves dynamically from live `get_block`.
+// - `block_can_survive` allows any chest state in loaded bounds.
+// - `container_slot_get` returns matching live stacks from NBT so `same_stacks`
+//   verifies real item slots rather than a static fixture.
+// - `set_block_flags` initializes an empty BE payload ONLY when transitioning
+//   from air (0) to a non-air chest; same-block property updates (`single` <->
+//   `left`/`right`) preserve the existing BlockEntity NBT untouched!
+priv layer LiveChestRead: marrow.WorldRead needs { marrow.WorldRead } {
+    fn block_destroy_info(_player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<marrow.BlockDestroyInfo> {
+        .Some(marrow.block_destroy_info_new(marrow.WorldRead.get_block(dim, x, y, z), 0.01f32, false))
+    }
+    fn block_can_survive(_dim: i32, _x: i32, _y: i32, _z: i32, state_id: u32) -> u32 {
+        if state_id == 0 { return 0u32 }
+        marrow.BLOCK_CHECK_IN_BOUNDS | marrow.BLOCK_CHECK_LOADED | marrow.BLOCK_CHECK_CAN_SURVIVE
+    }
+    fn container_slot_get(dim: i32, x: i32, y: i32, z: i32, slot: u16) -> marrow.StackHandle {
+        let buf = [0u8; 4096]
+        let n = marrow.WorldRead.block_entity_nbt(dim, x, y, z, marrow.BE_NBT_INCLUDE_COMPONENTS, mut buf)
+        if n < 4 || n.to_u64() > buf.len() { return marrow.stack_handle_empty() }
+        let doc = try { nbt.decode_nbt(buf[0..n.to_u64()], 32, 8192)? } catch {
+            nbt.NbtError.Truncated | nbt.NbtError.UnknownTag | nbt.NbtError.MaxDepth | nbt.NbtError.MaxNodes
+            | nbt.NbtError.BadCompression | nbt.NbtError.BadChecksum | nbt.NbtError.BadUtf8
+            | nbt.NbtError.BadSnbt | nbt.NbtError.BadRegion | nbt.NbtError.InvalidRoot => {
+                return marrow.stack_handle_empty()
+            },
+        }
+        let .Some(items) = doc.get_field(doc.root, "Items") else { return marrow.stack_handle_empty() }
+        if doc.tag_of(items) != nbt.TAG_LIST { return marrow.stack_handle_empty() }
+        let len = doc.list_len(items)
+        for i in 0u32..len {
+            let .Some(entry) = doc.list_at(items, i) else { continue }
+            let .Some(s_node) = doc.get_field(entry, "Slot") else { continue }
+            let .Some(s_idx) = doc.as_i64(s_node) else { continue }
+            if s_idx != slot.to_i64() { continue }
+            let .Some(id_node) = doc.get_field(entry, "id") else { continue }
+            let .Some(name) = doc.as_str_bytes(id_node) else { continue }
+            let count = if doc.get_field(entry, "count") is .Some(c_node) {
+                doc.as_i64(c_node).unwrap_or(1i64)
+            } else { 1i64 }
+            let out = marrow.stack_handle_empty()
+            out.key.bits = std.hash.xxh64(name, 0)
+            out.amount = count
+            out.aux_val = slot.to_u64() + 1u64
+            return out
+        }
+        marrow.stack_handle_empty()
+    }
+    ..
+}
+
+priv layer LiveChestWrite(fail_dst_link: bool, fail_dst: Cell): marrow.WorldWrite
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    fn set_block_flags(dim: i32, x: i32, y: i32, z: i32, state_id: u32, flags: u32) -> bool {
+        if flags != WRITE_FLAGS { return false }
+        let prev = marrow.WorldRead.get_block(dim, x, y, z)
+        if fail_dst_link && prev != 0 && state_id != 0
+            && dim == fail_dst.dim && x == fail_dst.x && y == fail_dst.y && z == fail_dst.z {
+            return false
+        }
+        let ok = marrow.WorldWrite.set_block_flags(dim, x, y, z, state_id, flags)
+        if ok && prev == 0 && state_id != 0 {
+            let _ = marrow.WorldWrite.set_block_entity_nbt(dim, x, y, z, marrow.BE_NBT_INCLUDE_COMPONENTS,
+                [10u8, 0u8, 0u8, 0u8])
+        }
+        ok
+    }
+    ..
+}
+
+priv fn must_offset(p: Cell, face: u8) -> Cell {
+    let .Some(q) = p.offset(face) else {
+        assert false
+        return p
+    }
+    q
+}
+
+priv fn make_27_items_nbt(item_id: str, label: str, base_count: i32) -> Vec<u8> {
+    let sb = "{CustomName:'${label}',Items:["
+    for i in 0i32..27i32 {
+        if i > 0 { sb = "${sb}," }
+        let cnt = ((i + base_count) % 64i32) + 1i32
+        sb = "${sb}{Slot:${i}b,id:'${item_id}',count:${cnt}}"
+    }
+    sb = "${sb}]}"
+    let doc = try { nbt.parse_snbt(sb)? } catch {
+        nbt.NbtError.Truncated | nbt.NbtError.UnknownTag | nbt.NbtError.MaxDepth | nbt.NbtError.MaxNodes
+        | nbt.NbtError.BadCompression | nbt.NbtError.BadChecksum | nbt.NbtError.BadUtf8
+        | nbt.NbtError.BadSnbt | nbt.NbtError.BadRegion | nbt.NbtError.InvalidRoot => {
+            assert false
+            return Vec.new<u8>()
+        },
+    }
+    nbt.encode_nbt(doc)
+}
+
+priv fn assert_nbt_eq(p: Cell, expected: [u8]) needs { marrow.WorldRead } {
+    let buf = [0u8; 4096]
+    let n = marrow.WorldRead.block_entity_nbt(p.dim, p.x, p.y, p.z, marrow.BE_NBT_INCLUDE_COMPONENTS, mut buf)
+    assert n.to_u64() == expected.len()
+    assert std.bytes.eq(buf[0..n.to_u64()], expected)
+}
+
+priv fn setup_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, sneaking: bool) {
+    let _ = marrow.sim_add_player(sim, pid, 0, vec(20.5, 64.0, 20.5))
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.max_health = 20.0f32
+    v.game_mode = marrow.GAME_MODE_SURVIVAL
+    v.flags = if sneaking { marrow.PLAYER_FLAG_SNEAKING } else { 0u32 }
+    marrow.sim_set_player_vitals(sim, pid, .Some(v))
+    marrow.sim_set_chunk_loaded(sim, 0, 0, 0, true)
+    marrow.sim_set_chunk_loaded(sim, 0, 1, 0, true)
+}
+
+priv fn allow_cells(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, cells: [Cell]) {
+    for p in cells {
+        marrow.sim_set_player_may_interact(sim, pid, p.dim, p.x, p.y, p.z, true)
+    }
+}
+
+priv fn make_hold(pid: u32, kind: u8, src: Cell, state: u32, target_hash: u64, raw: [u8]) -> Hold {
+    Hold {
+        load: Cargo { player: pid, kind, source: src, state, mob: 0, baby: false, variant: 0, target_hash },
+        owner: (1, 10),
+        identity: block_fingerprint(raw),
+        began: 1,
+        discontinuities: 0,
+        slot: 0,
+        slot_count: 27,
+        has_be: true,
+        mob_height: 1.0,
+    }
+}
+
+priv fn place_chest_in_sim(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, p: Cell, state: u32,
+                           raw: [u8], is_double: bool) needs { marrow.WorldWrite } {
+    assert marrow.WorldWrite.set_block_flags(p.dim, p.x, p.y, p.z, state, WRITE_FLAGS)
+    assert marrow.WorldWrite.set_block_entity_nbt(p.dim, p.x, p.y, p.z, marrow.BE_NBT_INCLUDE_COMPONENTS, raw)
+    let flags = marrow.CONTAINER_FLAG_CAN_OPEN | if is_double { marrow.CONTAINER_FLAG_IS_DOUBLE } else { 0u32 }
+    let slots: u32 = if is_double { 54 } else { 27 }
+    marrow.sim_set_container(sim, p.dim, p.x, p.y, p.z, slots, flags, "")
+}
+
+test "pure face helpers and double_chest_partner are exact mathematical inverses across all 4 facings" {
+    assert !horizontal_face(prim.FACE_DOWN) && !horizontal_face(prim.FACE_UP) && !horizontal_face(prim.FACE_NONE)
+    let faces = [prim.FACE_NORTH, prim.FACE_SOUTH, prim.FACE_EAST, prim.FACE_WEST]
+    for f in faces {
+        assert horizontal_face(f)
+        assert opposite_face(opposite_face(f)) == f
+        assert clockwise_face(counter_clockwise_face(f)) == f
+        assert counter_clockwise_face(clockwise_face(f)) == f
+        assert clockwise_face(f) == opposite_face(counter_clockwise_face(f))
+        assert !face_name(f).is_empty()
+    }
+    assert clockwise_face(prim.FACE_NORTH) == prim.FACE_EAST
+    assert counter_clockwise_face(prim.FACE_NORTH) == prim.FACE_WEST
+    assert clockwise_face(prim.FACE_SOUTH) == prim.FACE_WEST
+    assert counter_clockwise_face(prim.FACE_SOUTH) == prim.FACE_EAST
+    assert clockwise_face(prim.FACE_EAST) == prim.FACE_SOUTH
+    assert counter_clockwise_face(prim.FACE_EAST) == prim.FACE_NORTH
+    assert clockwise_face(prim.FACE_WEST) == prim.FACE_NORTH
+    assert counter_clockwise_face(prim.FACE_WEST) == prim.FACE_SOUTH
+
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    register_all_chests(sim)
+    let origin = cell(0, 8, 64, 8)
+    provide { marrow.SimHost(sim) } {
+        for f in faces {
+            let left_id = chest_sid(CHEST_BASE, f, 1)
+            let right_id = chest_sid(CHEST_BASE, f, 2)
+            let single_id = chest_sid(CHEST_BASE, f, 0)
+            assert double_chest_partner(origin, single_id) is .None
+            let .Some((partner_of_left, expected_right)) = double_chest_partner(origin, left_id) else {
+                assert false
+                return
+            }
+            assert expected_right == "right"
+            assert partner_of_left == must_offset(origin, clockwise_face(f))
+            let .Some((back_to_left, expected_left)) = double_chest_partner(partner_of_left, right_id) else {
+                assert false
+                return
+            }
+            assert expected_left == "left" && back_to_left == origin
+        }
+    }
+}
+
+test "side-click placement connects on both left and right sides across all 4 facings and preserves both inventories" {
+    let carried_nbt = make_27_items_nbt("minecraft:diamond", "Carried", 1)
+    let neighbor_nbt = make_27_items_nbt("minecraft:emerald", "Neighbor", 10)
+    let faces = [prim.FACE_NORTH, prim.FACE_SOUTH, prim.FACE_EAST, prim.FACE_WEST]
+
+    for sneaking in [false, true] {
+        for pf in faces {
+            // Test clicking both sides of `neighbor`:
+            // - click `cw(pf)` face -> dst is at `cw(pf)` of neighbor -> neighbor becomes LEFT, dst becomes RIGHT
+            // - click `ccw(pf)` face -> dst is at `ccw(pf)` of neighbor -> neighbor becomes RIGHT, dst becomes LEFT
+            for click_cw in [true, false] {
+                let sim = marrow.sim_new()
+                defer marrow.sim_close(move sim)
+                register_all_chests(sim)
+                let pid = 10u32
+                setup_player(sim, pid, sneaking)
+                let src = cell(0, 2, 64, 2)
+                let neighbor = cell(0, 8, 64, 8)
+                let click_face = if click_cw { clockwise_face(pf) } else { counter_clockwise_face(pf) }
+                let dst = must_offset(neighbor, click_face)
+                allow_cells(sim, pid, [src, neighbor, dst])
+
+                let src_state = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+                let neighbor_state = chest_sid(CHEST_BASE, pf, 0)
+                // Simulate player looking straight at the clicked side face (facing perpendicular to `pf`),
+                // proving side-click adopts the neighbor's facing even when not sneaking!
+                let perp_state = chest_sid(CHEST_BASE, click_face, 0)
+                marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, click_face,
+                    known_target_hash(CHEST), .Some(perp_state))
+
+                provide { marrow.SimHost(sim) } {
+                    provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                        place_chest_in_sim(sim, src, src_state, carried_nbt.view_of(), false)
+                        place_chest_in_sim(sim, neighbor, neighbor_state, neighbor_nbt.view_of(), false)
+                        let h = make_hold(pid, CHEST, src, src_state, known_target_hash(CHEST), carried_nbt.view_of())
+                        assert place_container_for(carriers(), h, dst, click_face, false) is .Moved
+
+                        let expected_dst = chest_sid(CHEST_BASE, pf, if click_cw { 2 } else { 1 })
+                        let expected_nbr = chest_sid(CHEST_BASE, pf, if click_cw { 1 } else { 2 })
+                        assert marrow.WorldRead.get_block(0, src.x, src.y, src.z) == 0
+                        assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == expected_dst
+                        assert marrow.WorldRead.get_block(0, neighbor.x, neighbor.y, neighbor.z) == expected_nbr
+                        // Exact inverse check between both halves.
+                        let .Some((p1, t1)) = double_chest_partner(dst, expected_dst) else { assert false; return }
+                        let .Some((p2, t2)) = double_chest_partner(neighbor, expected_nbr) else { assert false; return }
+                        assert p1 == neighbor && property(expected_nbr, "type", t1)
+                        assert p2 == dst && property(expected_dst, "type", t2)
+                        // Zero item loss: all 27 items intact in BOTH chests.
+                        assert_nbt_eq(dst, carried_nbt.view_of())
+                        assert_nbt_eq(neighbor, neighbor_nbt.view_of())
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "floor placement connects matching facing, ignores perpendicular/opposite, respects sneak, and prioritizes cw over ccw" {
+    let carried_nbt = make_27_items_nbt("minecraft:gold_ingot", "FloorA", 3)
+    let nbr_a_nbt = make_27_items_nbt("minecraft:iron_ingot", "FloorB", 7)
+    let nbr_b_nbt = make_27_items_nbt("minecraft:copper_ingot", "FloorC", 11)
+    let faces = [prim.FACE_NORTH, prim.FACE_SOUTH, prim.FACE_EAST, prim.FACE_WEST]
+
+    // 1. Matching facing on cw and ccw sides connects; perpendicular & opposite stay single.
+    for f in faces {
+        for side_cw in [true, false] {
+            for nbr_facing in faces {
+                let sim = marrow.sim_new()
+                defer marrow.sim_close(move sim)
+                register_all_chests(sim)
+                let pid = 10u32
+                setup_player(sim, pid, false)
+                let src = cell(0, 2, 64, 2)
+                let dst = cell(0, 8, 64, 8)
+                let dir = if side_cw { clockwise_face(f) } else { counter_clockwise_face(f) }
+                let nbr = must_offset(dst, dir)
+                allow_cells(sim, pid, [src, dst, nbr])
+
+                let src_state = chest_sid(CHEST_BASE, f, 0)
+                let nbr_state = chest_sid(CHEST_BASE, nbr_facing, 0)
+                marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+                    known_target_hash(CHEST), .Some(src_state))
+
+                provide { marrow.SimHost(sim) } {
+                    provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                        place_chest_in_sim(sim, src, src_state, carried_nbt.view_of(), false)
+                        place_chest_in_sim(sim, nbr, nbr_state, nbr_a_nbt.view_of(), false)
+                        let h = make_hold(pid, CHEST, src, src_state, known_target_hash(CHEST), carried_nbt.view_of())
+                        assert place_container_for(carriers(), h, dst, prim.FACE_UP, false) is .Moved
+
+                        if nbr_facing == f {
+                            let expected_dst = chest_sid(CHEST_BASE, f, if side_cw { 1 } else { 2 })
+                            let expected_nbr = chest_sid(CHEST_BASE, f, if side_cw { 2 } else { 1 })
+                            assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == expected_dst
+                            assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == expected_nbr
+                        } else {
+                            assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == src_state
+                            assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == nbr_state
+                        }
+                        assert_nbt_eq(dst, carried_nbt.view_of())
+                        assert_nbt_eq(nbr, nbr_a_nbt.view_of())
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Sneaking on floor placement keeps chest single (vanilla rule).
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, true)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let nbr = must_offset(dst, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, dst, nbr])
+        let s_north = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+            known_target_hash(CHEST), .Some(s_north))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, s_north, carried_nbt.view_of(), false)
+                place_chest_in_sim(sim, nbr, s_north, nbr_a_nbt.view_of(), false)
+                let h = make_hold(pid, CHEST, src, s_north, known_target_hash(CHEST), carried_nbt.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == s_north
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == s_north
+            }
+        }
+    }
+
+    // 3. When single chests exist on BOTH cw and ccw sides, cw connects first (vanilla order).
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let east = must_offset(dst, prim.FACE_EAST)
+        let west = must_offset(dst, prim.FACE_WEST)
+        allow_cells(sim, pid, [src, dst, east, west])
+        let s_north = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+            known_target_hash(CHEST), .Some(s_north))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, s_north, carried_nbt.view_of(), false)
+                place_chest_in_sim(sim, east, s_north, nbr_a_nbt.view_of(), false)
+                place_chest_in_sim(sim, west, s_north, nbr_b_nbt.view_of(), false)
+                let h = make_hold(pid, CHEST, src, s_north, known_target_hash(CHEST), carried_nbt.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == chest_sid(CHEST_BASE, prim.FACE_NORTH, 1)
+                assert marrow.WorldRead.get_block(0, east.x, east.y, east.z) == chest_sid(CHEST_BASE, prim.FACE_NORTH, 2)
+                assert marrow.WorldRead.get_block(0, west.x, west.y, west.z) == s_north
+                assert_nbt_eq(dst, carried_nbt.view_of())
+                assert_nbt_eq(east, nbr_a_nbt.view_of())
+                assert_nbt_eq(west, nbr_b_nbt.view_of())
+            }
+        }
+    }
+
+    // 4. Clicking the front/back face (parallel to neighbor facing) never side-connects.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let nbr = cell(0, 8, 64, 8)
+        let dst = must_offset(nbr, prim.FACE_NORTH)
+        allow_cells(sim, pid, [src, dst, nbr])
+        let s_north = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_NORTH,
+            known_target_hash(CHEST), .Some(s_north))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, s_north, carried_nbt.view_of(), false)
+                place_chest_in_sim(sim, nbr, s_north, nbr_a_nbt.view_of(), false)
+                let h = make_hold(pid, CHEST, src, s_north, known_target_hash(CHEST), carried_nbt.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_NORTH, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == s_north
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == s_north
+            }
+        }
+    }
+}
+
+test "strict safety invariants: mismatched types, already-double chests, protection, reservations, copper oxidation, death drop, and link rollback" {
+    let nbt_a = make_27_items_nbt("minecraft:redstone", "SafeA", 2)
+    let nbt_b = make_27_items_nbt("minecraft:lapis_lazuli", "SafeB", 5)
+
+    // 1. Mismatched types (chest vs trapped_chest) stay single on both floor and side-click;
+    //    trapped_chest + trapped_chest connects cleanly.
+    for side in [false, true] {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let nbr = cell(0, 8, 64, 8)
+        let dst = must_offset(nbr, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, nbr, dst])
+        let chest_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        let trapped_n = chest_sid(TRAPPED_BASE, prim.FACE_NORTH, 0)
+        let face = if side { prim.FACE_EAST } else { prim.FACE_UP }
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, face,
+            known_target_hash(CHEST), .Some(chest_n))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, chest_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, trapped_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, CHEST, src, chest_n, known_target_hash(CHEST), nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, face, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == chest_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == trapped_n
+                assert_nbt_eq(dst, nbt_a.view_of())
+                assert_nbt_eq(nbr, nbt_b.view_of())
+            }
+        }
+    }
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let nbr = cell(0, 8, 64, 8)
+        let dst = must_offset(nbr, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, nbr, dst])
+        let trapped_n = chest_sid(TRAPPED_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_EAST,
+            known_target_hash(TRAPPED_CHEST), .Some(trapped_n))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, trapped_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, trapped_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, TRAPPED_CHEST, src, trapped_n, known_target_hash(TRAPPED_CHEST), nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_EAST, false) is .Moved
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == chest_sid(TRAPPED_BASE, prim.FACE_NORTH, 1)
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == chest_sid(TRAPPED_BASE, prim.FACE_NORTH, 2)
+            }
+        }
+    }
+
+    // 2. Neighbor already part of a double chest (`type=left`/`right`) stays untouched.
+    for existing_type in [1u32, 2u32] {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let nbr = cell(0, 8, 64, 8)
+        let dst = must_offset(nbr, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, nbr, dst])
+        let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        let dbl_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, existing_type)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_EAST,
+            known_target_hash(CHEST), .Some(single_n))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, single_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, dbl_n, nbt_b.view_of(), true)
+                let h = make_hold(pid, CHEST, src, single_n, known_target_hash(CHEST), nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_EAST, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == single_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == dbl_n
+                assert_nbt_eq(nbr, nbt_b.view_of())
+            }
+        }
+    }
+
+    // 3. Protected neighbor (`player_may_interact == false`) is never mutated; falls back to single.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let nbr = must_offset(dst, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, dst])
+        marrow.sim_set_player_may_interact(sim, pid, nbr.dim, nbr.x, nbr.y, nbr.z, false)
+        let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+            known_target_hash(CHEST), .Some(single_n))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, single_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, single_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, CHEST, src, single_n, known_target_hash(CHEST), nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == single_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == single_n
+                assert_nbt_eq(dst, nbt_a.view_of())
+                assert_nbt_eq(nbr, nbt_b.view_of())
+            }
+        }
+    }
+
+    // 4. Neighbor reserved by another player in `Carriers` is never mutated.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let nbr = must_offset(dst, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, dst, nbr])
+        let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+            known_target_hash(CHEST), .Some(single_n))
+        let st = carriers()
+        st.active.push(make_hold(11u32, CHEST, nbr, single_n, known_target_hash(CHEST), nbt_b.view_of()))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, single_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, single_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, CHEST, src, single_n, known_target_hash(CHEST), nbt_a.view_of())
+                assert place_container_for(st, h, dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == single_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == single_n
+            }
+        }
+    }
+
+    // 5. Copper chests connect with identical oxidation state, NEVER morphing across oxidation levels.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let nbr = must_offset(dst, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, dst, nbr])
+        let ox_hash = prim.id_hash_full("minecraft:oxidized_copper_chest")
+        let ox_n = chest_sid(OX_COPPER_BASE, prim.FACE_NORTH, 0)
+        let fresh_n = chest_sid(COPPER_BASE, prim.FACE_NORTH, 0)
+        // Simulate vanilla CopperChestBlock.getStateForPlacement returning the less-oxidized block!
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP, ox_hash,
+            .Some(chest_sid(COPPER_BASE, prim.FACE_NORTH, 1)))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, ox_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, fresh_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, GENERIC_CONTAINER, src, ox_n, ox_hash, nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == ox_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == fresh_n
+            }
+        }
+    }
+
+    // 6. Death drop (`on_death = true`) always lands cleanly as single and never mutates neighbor.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let nbr = must_offset(dst, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, dst, nbr])
+        let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        let left_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 1)
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, left_n, nbt_a.view_of(), true)
+                place_chest_in_sim(sim, nbr, single_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, CHEST, src, left_n, known_target_hash(CHEST), nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_UP, true) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == single_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == single_n
+                assert_nbt_eq(dst, nbt_a.view_of())
+                assert_nbt_eq(nbr, nbt_b.view_of())
+            }
+        }
+    }
+
+    // 7. If the second write (`dst -> left|right`) fails during link, partner rolls back cleanly to single.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 2, 64, 2)
+        let dst = cell(0, 8, 64, 8)
+        let nbr = must_offset(dst, prim.FACE_EAST)
+        allow_cells(sim, pid, [src, dst, nbr])
+        let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+            known_target_hash(CHEST), .Some(single_n))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(true, dst) } {
+                place_chest_in_sim(sim, src, single_n, nbt_a.view_of(), false)
+                place_chest_in_sim(sim, nbr, single_n, nbt_b.view_of(), false)
+                let h = make_hold(pid, CHEST, src, single_n, known_target_hash(CHEST), nbt_a.view_of())
+                assert place_container_for(carriers(), h, dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == single_n
+                assert marrow.WorldRead.get_block(0, nbr.x, nbr.y, nbr.z) == single_n
+                assert_nbt_eq(dst, nbt_a.view_of())
+                assert_nbt_eq(nbr, nbt_b.view_of())
+            }
+        }
+    }
+}
+
+test "full 54-slot double-chest round trip: split, relocate, reconnect, and swap sides with all 54 items intact" {
+    let left_nbt = make_27_items_nbt("minecraft:diamond", "LeftHalf", 1)
+    let right_nbt = make_27_items_nbt("minecraft:emerald", "RightHalf", 20)
+
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    register_all_chests(sim)
+    let pid = 10u32
+    setup_player(sim, pid, false)
+
+    let p_left = cell(0, 6, 64, 8)
+    let p_right = cell(0, 7, 64, 8)
+    let p_temp = cell(0, 12, 64, 8)
+    let p_far_east = cell(0, 8, 64, 8)
+    allow_cells(sim, pid, [p_left, p_right, p_temp, p_far_east])
+
+    let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+    let left_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 1)
+    let right_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 2)
+
+    marrow.sim_set_block_placement(sim, p_temp.dim, p_temp.x, p_temp.y, p_temp.z, prim.FACE_UP,
+        known_target_hash(CHEST), .Some(single_n))
+    marrow.sim_set_block_placement(sim, p_left.dim, p_left.x, p_left.y, p_left.z, prim.FACE_WEST,
+        known_target_hash(CHEST), .Some(chest_sid(CHEST_BASE, prim.FACE_WEST, 0)))
+    marrow.sim_set_block_placement(sim, p_far_east.dim, p_far_east.x, p_far_east.y, p_far_east.z, prim.FACE_EAST,
+        known_target_hash(CHEST), .Some(chest_sid(CHEST_BASE, prim.FACE_EAST, 0)))
+
+    provide { marrow.SimHost(sim) } {
+        provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+            // Start with a 54-slot double chest (facing=north: left at x=6, right at x=7).
+            place_chest_in_sim(sim, p_left, left_n, left_nbt.view_of(), true)
+            place_chest_in_sim(sim, p_right, right_n, right_nbt.view_of(), true)
+
+            // Step 1: Pick up the left half and place it away at p_temp.
+            let h1 = make_hold(pid, CHEST, p_left, left_n, known_target_hash(CHEST), left_nbt.view_of())
+            assert place_container_for(carriers(), h1, p_temp, prim.FACE_UP, false) is .Moved
+            assert marrow.WorldRead.get_block(0, p_left.x, p_left.y, p_left.z) == 0
+            assert marrow.WorldRead.get_block(0, p_right.x, p_right.y, p_right.z) == single_n
+            assert marrow.WorldRead.get_block(0, p_temp.x, p_temp.y, p_temp.z) == single_n
+            assert_nbt_eq(p_temp, left_nbt.view_of())
+            assert_nbt_eq(p_right, right_nbt.view_of())
+
+            // Update container fixture for p_temp (now a 27-slot single chest).
+            marrow.sim_set_container(sim, p_temp.dim, p_temp.x, p_temp.y, p_temp.z, 27, marrow.CONTAINER_FLAG_CAN_OPEN, "")
+
+            // Step 2: Pick up p_temp and side-click the WEST face of p_right -> reconnects at p_left!
+            let h2 = make_hold(pid, CHEST, p_temp, single_n, known_target_hash(CHEST), left_nbt.view_of())
+            assert place_container_for(carriers(), h2, p_left, prim.FACE_WEST, false) is .Moved
+            assert marrow.WorldRead.get_block(0, p_temp.x, p_temp.y, p_temp.z) == 0
+            assert marrow.WorldRead.get_block(0, p_left.x, p_left.y, p_left.z) == left_n
+            assert marrow.WorldRead.get_block(0, p_right.x, p_right.y, p_right.z) == right_n
+            assert_nbt_eq(p_left, left_nbt.view_of())
+            assert_nbt_eq(p_right, right_nbt.view_of())
+
+            // Step 3: Directly move p_left (currently double half!) to the OPPOSITE side of p_right (p_far_east)!
+            // `commit_container_n` retires p_left and splits p_right -> single, then `connect_double_chest`
+            // reconnects p_right (now LEFT) with p_far_east (now RIGHT)!
+            marrow.sim_set_container(sim, p_left.dim, p_left.x, p_left.y, p_left.z, 54,
+                marrow.CONTAINER_FLAG_CAN_OPEN | marrow.CONTAINER_FLAG_IS_DOUBLE, "")
+            let h3 = make_hold(pid, CHEST, p_left, left_n, known_target_hash(CHEST), left_nbt.view_of())
+            assert place_container_for(carriers(), h3, p_far_east, prim.FACE_EAST, false) is .Moved
+            assert marrow.WorldRead.get_block(0, p_left.x, p_left.y, p_left.z) == 0
+            assert marrow.WorldRead.get_block(0, p_right.x, p_right.y, p_right.z) == left_n
+            assert marrow.WorldRead.get_block(0, p_far_east.x, p_far_east.y, p_far_east.z) == right_n
+            assert_nbt_eq(p_right, right_nbt.view_of())
+            assert_nbt_eq(p_far_east, left_nbt.view_of())
+        }
+    }
+}
+
+test "nudging a single chest adjacent to its own source stays single and matching copper chests split and reconnect" {
+    let nbt_a = make_27_items_nbt("minecraft:copper_ingot", "CopperA", 4)
+    let nbt_b = make_27_items_nbt("minecraft:iron_ingot", "CopperB", 9)
+
+    // 1. Shifting a single chest 1 block east (adjacent to its own source) never creates an orphan half.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let src = cell(0, 6, 64, 8)
+        let dst = cell(0, 7, 64, 8)
+        allow_cells(sim, pid, [src, dst])
+        let single_n = chest_sid(CHEST_BASE, prim.FACE_NORTH, 0)
+        // Even if block_placement_state saw `src` and returned type=right, post-commit connect
+        // sees `src` already retired to air and leaves `dst` cleanly as type=single!
+        marrow.sim_set_block_placement(sim, dst.dim, dst.x, dst.y, dst.z, prim.FACE_UP,
+            known_target_hash(CHEST), .Some(chest_sid(CHEST_BASE, prim.FACE_NORTH, 2)))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, src, single_n, nbt_a.view_of(), false)
+                let h = make_hold(pid, CHEST, src, single_n, known_target_hash(CHEST), nbt_a.view_of())
+                let st = carriers()
+                st.active.push(h)
+                assert place_container_for(st, st.active[0], dst, prim.FACE_UP, false) is .Moved
+                assert marrow.WorldRead.get_block(0, src.x, src.y, src.z) == 0
+                assert marrow.WorldRead.get_block(0, dst.x, dst.y, dst.z) == single_n
+                assert_nbt_eq(dst, nbt_a.view_of())
+            }
+        }
+    }
+
+    // 2. Identical copper chests (`GENERIC_CONTAINER`) split cleanly and reconnect into a double copper chest.
+    {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        register_all_chests(sim)
+        let pid = 10u32
+        setup_player(sim, pid, false)
+        let p_left = cell(0, 6, 64, 8)
+        let p_right = cell(0, 7, 64, 8)
+        let p_far = cell(0, 8, 64, 8)
+        allow_cells(sim, pid, [p_left, p_right, p_far])
+        let copper_hash = prim.id_hash_full("minecraft:copper_chest")
+        let c_left = chest_sid(COPPER_BASE, prim.FACE_NORTH, 1)
+        let c_right = chest_sid(COPPER_BASE, prim.FACE_NORTH, 2)
+        marrow.sim_set_block_placement(sim, p_far.dim, p_far.x, p_far.y, p_far.z, prim.FACE_EAST,
+            copper_hash, .Some(chest_sid(COPPER_BASE, prim.FACE_EAST, 0)))
+        provide { marrow.SimHost(sim) } {
+            provide { LiveChestRead(), LiveChestWrite(false, cell(0, 0, 0, 0)) } {
+                place_chest_in_sim(sim, p_left, c_left, nbt_a.view_of(), true)
+                place_chest_in_sim(sim, p_right, c_right, nbt_b.view_of(), true)
+                let h = make_hold(pid, GENERIC_CONTAINER, p_left, c_left, copper_hash, nbt_a.view_of())
+                assert place_container_for(carriers(), h, p_far, prim.FACE_EAST, false) is .Moved
+                assert marrow.WorldRead.get_block(0, p_left.x, p_left.y, p_left.z) == 0
+                assert marrow.WorldRead.get_block(0, p_right.x, p_right.y, p_right.z) == c_left
+                assert marrow.WorldRead.get_block(0, p_far.x, p_far.y, p_far.z) == c_right
+                assert_nbt_eq(p_right, nbt_b.view_of())
+                assert_nbt_eq(p_far, nbt_a.view_of())
+            }
+        }
+    }
+}

@@ -3,7 +3,7 @@
   "module": "mod",
   "name": "Carry On",
   "id": "carryon",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "side": "both",
   "install": "Install on both client and server",
   "sdk": "^0.3.26",
@@ -22,7 +22,7 @@
   "upstream": "https://www.curseforge.com/minecraft/mc-mods/carry-on/files/4882500",
   "proof": "https://github.com/FloorIsGround/marrow-carry-on/blob/main/LICENSE",
   "upstream_license": "MIT",
-  "source_commit": "d7ebf3989f67968fb15b36f107abe5d4e492d677",
+  "source_commit": "dafda619abcc18f0b5a6946aa1b7aa17fbe75b19",
   "shots": [
     {
       "id": "carry-chest",
@@ -65,9 +65,9 @@
   "client_checks": 758,
   "reference": "Carry On 2.1.2.7 for Forge 1.20.1",
   "authors": "Tschipp, Purplicious_Cow and cy4n",
-  "summary": "Move a full chest across the room, take a pig back to its pen or perch a chicken on a pig.",
-  "use": "Empty both hands, hold Left Shift and right-click a supported container or animal. Use an open spot on a solid floor to set it down. Use the original spot to cancel.",
-  "limit": "This port supports 26 container types and seven animal species. Containers must stay in one chunk and fit within 32 KiB. Their original positions remain solid during a move. Open, connected, locked and active containers stay put. Other handlers can block pickup by default. Read the server safety guide before using this in a pack.",
+  "summary": "Move full chests (including splitting and reconnecting double chests), block entities, or animals and pets across your world.",
+  "use": "Empty both hands, hold Left Shift and right-click a supported container, block entity, or animal. Right-click a clear spot or the side of a matching single chest to set it down (sneak on a floor placement to keep chests single). Use the original spot to cancel.",
+  "limit": "Supports single chests, splitting and reconnecting double chests, trapped chests, copper chests, barrels, shulker boxes, furnaces (including lit), hoppers, dispensers, droppers, other single-block BlockEntities, passive/neutral animals and own pets, and optional pickup_all_blocks. Works across loaded chunks in the same dimension up to 128 blocks. Locked, open-in-use, or waterlogged containers stay put. On death, Carry On attempts to set the load safely down near your death spot or cancels back to source.",
   "credit": "Independent clean-room MIT Blood implementation inspired by Carry On (Tschipp, Purplicious_Cow and cy4n), with zero bundled upstream code, textures, audio or logos. Minecraft supplies all in-game models and visuals.",
   "check": "One player carried a chest, a pig, a chicken and a barrel while a second watched. The server confirmed the named chest and its contents, both tagged animals at their destinations and the barrel back at its starting point. All 758 steps passed.",
   "manifest_keybinds": [

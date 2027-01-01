@@ -2,19 +2,19 @@
   "layers": [
     {
       "kind": "code",
-      "file": "carryon-0.1.1.marrow",
-      "blake3": "9b238e890dc72636c4d12bf9894af976724e3de6c90a92cb6111b7261c57945e",
-      "size": 27614,
+      "file": "carryon-0.1.4.marrow",
+      "blake3": "52c4d864ed922e9125e705b92a953dc4b7e0124ec371152dc9b4e56c47631e16",
+      "size": 32532,
       "entries": 15,
-      "sha256": "c1505cffd7554187b75e510e55edcb6e232db8ab00e27ad31e0cec37ad51135a"
+      "sha256": "a249cdcb9fabe6e019130bd8f500ebec7acd4dd1869c9ba43d519f156ced9f5d"
     },
     {
       "kind": "assets",
-      "file": "carryon-assets-7abc7329.zip",
-      "blake3": "7abc7329f8a711f9b21e02a21e691122ee326fc56f898c42601c3e0ac80066ea",
-      "size": 309,
+      "file": "carryon-assets-d07be726.zip",
+      "blake3": "d07be726deb53799e563b9ed16218d4cf6921aad4cb083c60d8ef2c94855bf50",
+      "size": 395,
       "entries": 1,
-      "sha256": "fa7f2701ab8b4dcae32505cdb842ebbc3018ed8ce69946f141b2857b8e2572e0"
+      "sha256": "b749526adbc717fb8a40559aa6dbbb7e1f5b5ccdacecf5335c11918ef10da719"
     }
   ],
   "gameplay_sha256": {

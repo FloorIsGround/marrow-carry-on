@@ -328,3 +328,115 @@ def empty(s):
                 f"unless data block {LANDING} CustomName unless entity @e[type=item]", kind + "_empty_delivered")
         s.cmd(f"setblock {LANDING} air")
         s.wait(6)
+
+
+def double_chest(s):
+    """Verify real MC 26.4.1 double-chest split, side-click reconnect, floor reconnect, sneak-single, and mismatch safety."""
+    s.platform()
+    left_item = 'minecraft:diamond[minecraft:custom_name="LeftGem",minecraft:custom_data={half:1}] 5'
+    right_item = 'minecraft:emerald[minecraft:custom_name="RightGem",minecraft:custom_data={half:2}] 7'
+    left_nbt = '{Items:[{Slot:0b,id:"minecraft:diamond",count:5,components:{"minecraft:custom_name":"LeftGem","minecraft:custom_data":{half:1}}}]}'
+    right_nbt = '{Items:[{Slot:0b,id:"minecraft:emerald",count:7,components:{"minecraft:custom_name":"RightGem","minecraft:custom_data":{half:2}}}]}'
+
+    # 1. Start with a real 54-slot double chest facing north: left at (101,100,103), right at (102,100,103).
+    s.cmd("setblock 101 100 103 chest[facing=north,type=left]")
+    s.cmd("setblock 102 100 103 chest[facing=north,type=right]")
+    s.cmd(f"item replace block 101 100 103 container.0 with {left_item}")
+    s.cmd(f"item replace block 102 100 103 container.0 with {right_item}")
+    s.wait(10)
+    s.check(f"if block 101 100 103 chest[facing=north,type=left] if block 102 100 103 chest[facing=north,type=right] "
+            f"if data block 101 100 103 {left_nbt} if data block 102 100 103 {right_nbt}", "double_fixture")
+
+    # 2. Pick up the left half and set it down away at (100,100,101).
+    s.take((101.5, 100.4, 103.5))
+    s.mass(85, "left_half_held")
+    s.drop(100.5, 99.99, 101.5)
+    s.mass(100, "left_half_split_placed")
+    s.check(f"if block 101 100 103 air if block 102 100 103 chest[facing=north,type=single] "
+            f"if block 100 100 101 chest[type=single] if data block 102 100 103 {right_nbt} "
+            f"if data block 100 100 101 {left_nbt} unless entity @e[type=item]", "split_preserved_both")
+
+    # 3. Stand west of (102,100,103) at (100.0,100,103.5), pick up (100,100,101), then look EAST
+    #    (perpendicular to north!) and right-click the WEST side face of (102,100,103) WITHOUT sneaking!
+    s.cmd(f"tp {s.actor} 100.0 100 103.5 180 24")
+    s.wait(12)
+    s.take((100.5, 100.4, 101.5))
+    s.mass(85, "re_carried")
+    s.look(102.0625, 100.44, 103.5)
+    s.click()
+    s.wait(10)
+    s.mass(100, "side_click_placed")
+    s.check(f"if block 100 100 101 air if block 101 100 103 chest[facing=north,type=left] "
+            f"if block 102 100 103 chest[facing=north,type=right] "
+            f"if data block 101 100 103 {left_nbt} if data block 102 100 103 {right_nbt} "
+            f"unless entity @e[type=item]", "side_click_reconnected")
+
+    # 4. Open the reconnected 54-slot double chest menu in real Minecraft and verify BOTH halves are accessible!
+    s.cmd(f"tp {s.actor} 101.5 100 101.5 0 24")
+    s.wait(10)
+    s.look(101.5, 100.4, 103.5)
+    s.click()
+    s.wait(14)
+    # In a 54-slot double chest facing north, right half (102,100,103) is top 27 slots (0..26),
+    # left half (101,100,103) is bottom 27 slots (27..53), and player inventory starts at slot 54.
+    s.step("click_menu_slot", slot=0)
+    s.wait(6)
+    s.step("click_menu_slot", slot=54)
+    s.wait(6)
+    s.step("click_menu_slot", slot=27)
+    s.wait(6)
+    s.step("click_menu_slot", slot=55)
+    s.wait(6)
+    s.key("escape")
+    s.wait(14)
+    owned_both = ('{Inventory:['
+                  '{id:"minecraft:diamond",count:5,components:{"minecraft:custom_name":"LeftGem","minecraft:custom_data":{half:1}}},'
+                  '{id:"minecraft:emerald",count:7,components:{"minecraft:custom_name":"RightGem","minecraft:custom_data":{half:2}}}'
+                  ']}')
+    s.check(f"if data entity CarryA {owned_both} "
+            "unless data block 101 100 103 Items[0] unless data block 102 100 103 Items[0]", "double_menu_both_halves")
+
+    # 5. Mismatched type safety: carried chest placed on side of trapped_chest stays single.
+    s.cmd("clear CarryA")
+    s.cmd("setblock 101 100 103 air")
+    s.cmd("setblock 102 100 103 air")
+    s.cmd("setblock 103 100 101 chest[facing=north,type=single]")
+    s.cmd(f"item replace block 103 100 101 container.0 with {left_item}")
+    s.cmd("setblock 105 100 103 trapped_chest[facing=north,type=single]")
+    s.cmd(f"item replace block 105 100 103 container.0 with {right_item}")
+    s.cmd(f"tp {s.actor} 103.0 100 103.5 180 24")
+    s.wait(12)
+    s.take((103.5, 100.4, 101.5))
+    s.mass(85, "mismatch_held")
+    s.look(105.0625, 100.44, 103.5)
+    s.click()
+    s.wait(10)
+    s.mass(100, "mismatch_placed")
+    s.check(f"if block 104 100 103 chest[type=single] if block 105 100 103 trapped_chest[type=single] "
+            f"if data block 104 100 103 {left_nbt} if data block 105 100 103 {right_nbt}", "mismatch_stays_single")
+
+    # 6. Sneak floor placement beside a matching single chest stays single; normal floor placement auto-connects.
+    s.cmd("setblock 105 100 103 air")
+    s.cmd("setblock 105 100 103 chest[facing=north,type=single]")
+    s.cmd(f"item replace block 105 100 103 container.0 with {right_item}")
+    s.cmd(f"tp {s.actor} 105.5 100 101.5 0 24")
+    s.wait(12)
+    s.take((104.5, 100.4, 103.5))
+    s.mass(85, "floor_held")
+    s.key("left_shift", "down")
+    s.wait(10)
+    s.look(106.5, 99.99, 103.5)
+    s.click()
+    s.key("left_shift", "up")
+    s.wait(10)
+    s.mass(100, "sneak_floor_placed")
+    s.check(f"if block 105 100 103 chest[facing=north,type=single] if block 106 100 103 chest[facing=north,type=single] "
+            f"if data block 105 100 103 {right_nbt} if data block 106 100 103 {left_nbt}", "sneak_floor_stays_single")
+
+    s.take((106.5, 100.4, 103.5))
+    s.mass(85, "normal_floor_held")
+    s.drop(104.5, 99.99, 103.5)
+    s.mass(100, "normal_floor_placed")
+    s.check(f"if block 104 100 103 chest[facing=north,type=left] if block 105 100 103 chest[facing=north,type=right] "
+            f"if data block 104 100 103 {left_nbt} if data block 105 100 103 {right_nbt} "
+            f"unless entity @e[type=item]", "normal_floor_reconnected")
